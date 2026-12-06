@@ -1,4 +1,5 @@
 import { consumeBackupCode } from './backup-codes'
+import { relayConnections } from './relay-connection-registry'
 import type {
   EnrollmentRecord,
   SecondFactorEnrollmentStore
@@ -133,15 +134,18 @@ export class SecondFactorEnrollmentSlot {
       if (store === this.store) {
         this.record = failed
       }
-      const outcome = isLocked(lockout, nowMs)
-        ? `rejected (${method}), now locked`
-        : `rejected (${method})`
+      const nowLocked = isLocked(lockout, nowMs)
+      const outcome = nowLocked ? `rejected (${method}), now locked` : `rejected (${method})`
+      if (nowLocked) {
+        // D7: the lockout is per enrollment, so every relay device's open connection closes now.
+        relayConnections.closeAll('locked')
+      }
       try {
         await store.save(failed)
       } catch {
         this.log(`[runtime] second-factor verify failure not saved for device ${deviceId}`)
       }
-      return isLocked(lockout, nowMs)
+      return nowLocked
         ? answer({ ok: false, reason: 'locked' }, outcome)
         : answer({ ok: false, reason: 'invalid-code' }, outcome)
     }

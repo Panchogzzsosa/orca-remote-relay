@@ -4,6 +4,9 @@ import { publishHostDescriptor } from '../../hosts/platform-probe/host-descripto
 import type { OrcaRuntimeRpcServerOptions } from './runtime-rpc-pairing-types'
 import { peerViewEnded } from '../../../bots/team-share/teammate-peer-view-request'
 import { onTeamSharingSwitched } from '../../../bots/team-share/team-sharing-switch'
+import { relayConnections } from './pairing/second-factor/relay-connection-registry'
+import { REVERIFY_MS } from './pairing/second-factor/second-factor-gate'
+import { secondFactorEnrollment } from './pairing/second-factor/second-factor-verifier'
 import {
   ORCAD_IDLE_STOP_CLOSE_CODE,
   ORCAD_IDLE_STOP_CLOSE_REASON
@@ -39,6 +42,8 @@ export class OrcaRuntimeRpcServer extends RuntimeRpcMobilePairing {
         )
       }
     })
+    // D7: a relay device whose verification passed REVERIFY_MS loses its open connection.
+    relayConnections.startSweep(() => secondFactorEnrollment.current(), REVERIFY_MS)
   }
 
   /** Each bot's teammates with a share device on it: who already accepted its share. */
@@ -106,6 +111,7 @@ export class OrcaRuntimeRpcServer extends RuntimeRpcMobilePairing {
     }
     this.mobileSocketWiring?.dispose()
     this.mobileSocketWiring = null
+    relayConnections.stopSweep()
     this.detachPairedServerRows?.()
     this.detachPairedServerRows = null
     this.detachRelayHostsChanges?.()

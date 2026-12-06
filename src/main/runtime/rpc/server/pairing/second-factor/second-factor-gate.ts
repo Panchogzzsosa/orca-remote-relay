@@ -2,6 +2,7 @@ import { SECOND_FACTOR_VERIFY_METHOD } from '../../../../../../shared/remote-run
 import type { EnrollmentRecord } from './second-factor-enrollment-store'
 import { isLocked } from './totp-attempt-lockout'
 import { secondFactorEnrollment } from './second-factor-verifier'
+import { relayConnections } from './relay-connection-registry'
 import type { DeviceEntry } from '../device-entry'
 import type { AuthenticatedMobileSocket } from '../../../mobile/mobile-socket-wiring'
 
@@ -107,6 +108,16 @@ export function relayStampOf(
     relayPaired: true,
     framing: socket?.transcriptHashB64 ? 'v2' : 'legacy',
     relayDeviceId: device.deviceId
+  }
+}
+
+/** Registers a relay-paired socket as it authenticates, so a lock or expiry can close it (D7). */
+export function trackRelaySocket(
+  device: Pick<DeviceEntry, 'deviceId' | 'scope' | 'relayBinding'> | null,
+  socket: Pick<AuthenticatedMobileSocket, 'transport' | 'transcriptHashB64' | 'ws'>
+): void {
+  if (device) {
+    relayConnections.registerIfRelayPaired(relayStampOf(device, socket), socket.ws)
   }
 }
 
