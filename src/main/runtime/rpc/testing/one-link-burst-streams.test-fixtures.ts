@@ -9,12 +9,16 @@ export const FRAME_BYTES = 16 * 1024
 // Like a terminal stream's ack window: the host sends at most this far ahead of the client's acks.
 const WINDOW_BYTES = 256 * 1024
 
+// Under terminal.*: a relay-paired desktop may call only terminal.* and worktree.* (D5).
+export const BURST_METHOD = 'terminal.testBurst'
+export const TICKS_METHOD = 'terminal.testTicks'
+
 // Bursts running on the host, by tag.
 export const runningBursts = new Map<number, number>()
 
 // A burst like a chatty terminal's: tagged frames as fast as the client's acks allow.
 export const burst = defineStreamingMethod({
-  name: 'test.burst',
+  name: BURST_METHOD,
   permission: 'workspace',
   share: 'not-shared',
   params: lazyZodSchema(() => z.object({ tag: z.number().int() })),
@@ -52,7 +56,7 @@ export const burst = defineStreamingMethod({
     })
 })
 export const ticks = defineStreamingMethod({
-  name: 'test.ticks',
+  name: TICKS_METHOD,
   permission: 'workspace',
   share: 'not-shared',
   params: null,
@@ -86,7 +90,7 @@ export async function openBurst(
     let ack: (bytes: Uint8Array) => boolean = () => false
     const subscription = await subscribeRemoteRuntimeTransport(
       connection,
-      'test.burst',
+      BURST_METHOD,
       { tag },
       20_000,
       {

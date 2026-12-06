@@ -4,7 +4,11 @@
 // Bursts and a JSON stream share the link, survive a cut (redialed on the resume credential), and
 // no frame reaches the wrong stream.
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { openBurst, runningBursts } from '../testing/one-link-burst-streams.test-fixtures'
+import {
+  TICKS_METHOD,
+  openBurst,
+  runningBursts
+} from '../testing/one-link-burst-streams.test-fixtures'
 import {
   RELAY_TEST_INVITE as INVITE,
   startHostOverRelay
@@ -23,15 +27,16 @@ describe('one link per host over Relay (RelayE2eeLink)', () => {
   it(
     'pairs on the invite, keeps a resume credential, and resumes every stream after a cut',
     async () => {
-      const { cell, connection, link, entry } = await startHostOverRelay(cleanups)
-      expect((await link.request('status.get', { probe: true }, 15_000)).ok).toBe(true)
+      const { cell, connection, link, entry, verifyAndKeepCredential } =
+        await startHostOverRelay(cleanups)
+      await verifyAndKeepCredential()
       expect(entry()?.resume?.version).toBe(1)
       expect(cell.credentials).toEqual([INVITE])
 
       // Binary channels need the desktop's capabilities on its Relay token auth.
       const streams = await Promise.all([1, 2].map((tag) => openBurst(connection, tag, cleanups)))
       let tickCount = 0
-      await link.subscribe('test.ticks', null, 10_000, {
+      await link.subscribe(TICKS_METHOD, null, 10_000, {
         onResponse: () => {
           tickCount += 1
         },

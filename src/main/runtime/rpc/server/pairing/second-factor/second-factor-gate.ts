@@ -86,14 +86,36 @@ export function gateRelayRuntimeCall(args: {
   if (!args.forwarded && RELAY_PAIRED_PRE_VERIFICATION_METHODS.has(args.method)) {
     return { allowed: true }
   }
+  return relayDeviceVerified(args.deviceId, record, nowMs)
+    ? { allowed: true }
+    : { allowed: false, reason: 'second-factor-required' }
+}
+
+function relayDeviceVerified(
+  deviceId: string,
+  record: EnrollmentRecord | null,
+  nowMs: number
+): boolean {
   const verified =
-    record && Object.hasOwn(record.verifiedDevices, args.deviceId)
-      ? record.verifiedDevices[args.deviceId]
+    record && Object.hasOwn(record.verifiedDevices, deviceId)
+      ? record.verifiedDevices[deviceId]
       : undefined
-  if (!verified || !(nowMs - verified.lastVerifiedMs <= REVERIFY_MS)) {
-    return { allowed: false, reason: 'second-factor-required' }
-  }
-  return { allowed: true }
+  return verified !== undefined && nowMs - verified.lastVerifiedMs <= REVERIFY_MS
+}
+
+/** The host keeps a relay device's resume credential only once that device passed the gate itself. */
+export function relayCredentialKeepAllowed(
+  stamp: RelayStamp,
+  record: EnrollmentRecord | null = secondFactorEnrollment.current(),
+  nowMs: number = Date.now()
+): boolean {
+  return (
+    stamp.relayPaired === true &&
+    stamp.framing === 'v2' &&
+    stamp.relayDeviceId !== undefined &&
+    !(record && isLocked(record.lockout, nowMs)) &&
+    relayDeviceVerified(stamp.relayDeviceId, record, nowMs)
+  )
 }
 
 /** What the socket proved: set only for a runtime device paired or connected over Relay (either

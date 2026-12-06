@@ -1,5 +1,5 @@
-// A desktop paired over Relay only, when the cell it knows stops answering for its credential
-// (4409): it asks the Relay director where the host is now, as the phone does, and redials once.
+// A desktop paired over Relay only, holding the resume credential its host pushed, when the cell it
+// knows stops answering for that credential (4409): it asks the Relay director where the host is now, as the phone does, and redials once.
 // A director that no longer knows the credential (401) ends the link instead of a redial loop.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RelayDirectorHttpError } from '../../../../shared/remote-runtime/relay/client/relay-director-resolve'
@@ -30,7 +30,7 @@ describe('a desktop paired over Relay only, when its cell stops answering', () =
         return { ...input.relay, cellUrl: `https://${director.cell}`, assignmentEpoch: 2 }
       })
       const host = await startHostOverRelay(cleanups, { resolveRelay })
-      expect((await host.link.request('status.get', { probe: true }, 15_000)).ok).toBe(true)
+      await host.verifyAndKeepCredential()
 
       // The host moved: its old cell answers 4409 for this credential.
       host.cellState.hostCell = 'cell2.test'
@@ -57,7 +57,7 @@ describe('a desktop paired over Relay only, when its cell stops answering', () =
         throw new RelayDirectorHttpError(401, null)
       })
       const host = await startHostOverRelay(cleanups, { resolveRelay })
-      expect((await host.link.request('status.get', { probe: true }, 15_000)).ok).toBe(true)
+      await host.verifyAndKeepCredential()
 
       // Revoked: the cell no longer routes the credential (4409), and the director refuses it.
       host.cellState.hostCell = 'nowhere.test'
@@ -85,7 +85,7 @@ describe('a desktop paired over Relay only, when its cell stops answering', () =
         throw new Error('director unreachable')
       })
       const host = await startHostOverRelay(cleanups, { resolveRelay })
-      expect((await host.link.request('status.get', { probe: true }, 15_000)).ok).toBe(true)
+      await host.verifyAndKeepCredential()
       host.cellState.hostOffline = true
       host.cell.cut()
       const dialsBefore = host.cellState.dialedAt.length
@@ -127,7 +127,7 @@ describe('a desktop paired over Relay only, when its cell stops answering', () =
       vi.stubEnv('ORCA_TEST_REMOTE_RUNTIME_ONE_LINK', '1')
       const parked = parkedRelayDials()
       const host = await startHostOverRelay(cleanups, { mainOpener: true })
-      expect((await host.link.request('status.get', { probe: true }, 15_000)).ok).toBe(true)
+      await host.verifyAndKeepCredential()
       host.cellState.hostOffline = true
       host.cell.cut()
       const asking = setInterval(() => {

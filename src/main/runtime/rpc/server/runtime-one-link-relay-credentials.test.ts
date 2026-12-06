@@ -1,5 +1,6 @@
-// A desktop paired over Relay only, through the real Relay path with a stand-in cell: what happens
-// to its credentials when a link drops mid-install, the cell refuses them, or the host revokes it.
+// A desktop paired over Relay only, through the real Relay path with a stand-in cell: the host pushes
+// its resume credential once it verified (D4), and what happens to that credential when a link drops
+// mid-install, the cell refuses it, or the host revokes it.
 import '../../../../shared/remote-runtime/host-store/environment-store-worker-test-fixture'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -14,6 +15,7 @@ import { sendRemoteRuntimeConnectionRequestAbortable } from '../../../ipc/runtim
 import { sendRemoteRuntimeRequestOnSocket } from '../../../../shared/remote-runtime/requests/remote-runtime-request-socket'
 import { clearRemoteRuntimeOneLink } from '../../../../shared/remote-runtime/control/remote-runtime-one-link'
 import { statusProbeRidesControl } from '../../../ipc/runtime-environments/status/runtime-environment-status-owner'
+import { TICKS_METHOD } from '../testing/one-link-burst-streams.test-fixtures'
 import {
   RELAY_TEST_INVITE as INVITE,
   startHostOverRelay
@@ -48,7 +50,7 @@ describe('a desktop paired over Relay only', () => {
   )
 
   it(
-    'redials on the resume credential whose install committed just before the link dropped',
+    'keeps the credential the host pushed once it verified, and redials on it when the link dropped just after the install committed',
     async () => {
       let cut = (): void => {}
       const host = await startHostOverRelay(cleanups, {
@@ -60,14 +62,20 @@ describe('a desktop paired over Relay only', () => {
           host.cell.cut()
         }
       }
-      // The call waiting on the first link fails with it; the next rides the redial.
-      await expect(host.link.request('status.get', { probe: true }, 15_000)).rejects.toThrow()
+      // Before the second factor the host pushes nothing.
+      expect((await host.link.request('status.get', { probe: true }, 15_000)).ok).toBe(true)
+      expect(host.entry()?.pendingResume).toBeUndefined()
+      expect(host.cellState.resumeHash).toBeNull()
+      expect((await host.verify()).ok).toBe(true)
+      // The commit's push died with the link; the redial presents the pending credential and keeps it.
+      await vi.waitFor(() => expect(host.entry()?.resume).toBeDefined(), { timeout: 15_000 })
       expect((await host.link.request('status.get', { probe: true }, 15_000)).ok).toBe(true)
       // The spent invite once, then the committed credential: never the invite again.
       expect(host.cell.credentials).toHaveLength(2)
       expect(host.cell.credentials[0]).toBe(INVITE)
       expect(host.cell.credentials[1]).toBe(host.entry()?.resume?.token)
       expect(host.entry()?.pendingResume).toBeUndefined()
+      expect(host.entry()?.refusedInvite).toBe(INVITE)
     },
     // A real host and cell: each case waits on a few dials over loopback.
     RELAY_CASE_TIMEOUT_MS
@@ -77,7 +85,7 @@ describe('a desktop paired over Relay only', () => {
     'stops redialing once Relay refuses its resume credential, and never dials the spent invite',
     async () => {
       const host = await startHostOverRelay(cleanups)
-      expect((await host.link.request('status.get', { probe: true }, 15_000)).ok).toBe(true)
+      await host.verifyAndKeepCredential()
       expect(host.entry()?.refusedInvite).toBe(INVITE)
       host.cellState.resumeRevoked = true
       host.cell.cut()
@@ -126,7 +134,7 @@ describe('a desktop paired over Relay only', () => {
           })
         })
       ).id
-      expect((await host.link.request('status.get', { probe: true }, 15_000)).ok).toBe(true)
+      await host.verifyAndKeepCredential()
       expect(host.server.revokeRuntimeAccess(host.deviceId)).toBe(true)
       // Relay's own record of this computer goes too, as a phone's does.
       expect(host.revokesQueued).toHaveLength(1)
@@ -146,9 +154,9 @@ describe('a desktop paired over Relay only', () => {
     async () => {
       vi.stubEnv('ORCA_TEST_REMOTE_RUNTIME_ONE_LINK', '1')
       const host = await startHostOverRelay(cleanups, { mainOpener: true })
-      expect((await host.link.request('status.get', { probe: true }, 15_000)).ok).toBe(true)
+      await host.verifyAndKeepCredential()
       const errors: string[] = []
-      await host.link.subscribe('test.ticks', null, 10_000, {
+      await host.link.subscribe(TICKS_METHOD, null, 10_000, {
         onResponse: () => {},
         onError: (error) => void errors.push(error.code)
       })

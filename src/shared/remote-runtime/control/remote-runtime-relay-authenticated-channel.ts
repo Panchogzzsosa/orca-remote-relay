@@ -1,15 +1,17 @@
 import type { PairedRuntimeConnection } from '../pairing/paired-runtime-connection'
 import { parseRuntimeRelayEndpoint } from '../pairing/runtime-relay-endpoint'
 import { RemoteRuntimeClientError } from '../remote-runtime-client-error'
-import { errorMessage } from '../../errors/error-message'
 import type { RelayClientPlatform } from '../relay/client/relay-client-platform'
 import { PairedE2EEAuthenticationError } from '../relay/client/paired-e2ee-v2-physical-channel'
 import { RelayE2eeLink, RelayOuterError } from '../relay/client/relay-e2ee-link'
+import type { SharedHostLinkEntry } from '../relay/client/shared-host-relay-link'
 import {
-  keepRelayResumeCredential,
-  withoutRefusedCredential,
-  type SharedHostLinkEntry
-} from '../relay/client/shared-host-relay-link'
+  relayLinkCredential,
+  withoutRefusedDial,
+  type RelayRuntimeDial,
+  type RuntimeRelayCredentialStore
+} from './remote-runtime-relay-link-credential'
+import { pairedRuntimeConnectionToken } from '../pairing/paired-runtime-connection'
 import { RelayDialAbortedError } from '../relay/client/relay-director-fallback'
 import type { resolveRelayEndpoint } from '../relay/client/relay-director-resolve'
 import {
@@ -17,29 +19,18 @@ import {
   RelayRuntimeDialMemory,
   relayCredentialRefused
 } from './remote-runtime-relay-dial-memory'
-import type { SharedHostRelayCredential } from '../relay/client/shared-host-relay-connection'
 import type {
   AuthenticatedRuntimeChannelEvents,
   AuthenticatedRuntimeChannelOpener
 } from './remote-runtime-authenticated-channel'
-import { createRelayCredentialCalls } from './remote-runtime-relay-credential-calls'
-import { pairedRuntimeConnectionToken } from '../pairing/paired-runtime-connection'
 
-/**
- * What a dial presents: the host's invite, the installed resume credential, or a resume credential
- * whose install may have committed before the link dropped (its version unknown until it answers).
- */
-type RelayRuntimeDial = SharedHostRelayCredential | { kind: 'pending-resume'; token: string }
-
-export type RuntimeRelayCredentialStore = {
-  entry: () => SharedHostLinkEntry | undefined
-  save: (entry: SharedHostLinkEntry) => void
-}
+export type { RuntimeRelayCredentialStore }
 
 /**
  * A Relay link to a paired runtime as an authenticated channel: the cell's relay-auth and hello,
- * then E2EE and token auth with the host. Like the share link, it pairs on the host's invite,
- * installs a resume credential, then resumes; the control connection above sees only the channel.
+ * then E2EE and token auth with the host. It pairs on the host's invite, keeps a resume credential
+ * (pushed by the host for a relay-paired desktop, D4; installed by a share itself), then resumes; the
+ * control connection above sees only the channel.
  */
 export function relayRuntimeChannelOpener(
   connection: PairedRuntimeConnection,
@@ -49,6 +40,7 @@ export function relayRuntimeChannelOpener(
     clientCapabilities: readonly string[]
     randomBytes: (length: number) => Uint8Array
     newId: () => string
+    credentialKeeper: 'host' | 'client'
     /** Kept by the host's control connection across dials; a fresh one per dial otherwise. */
     memory?: RelayRuntimeDialMemory
     /** The director lookup; tests reach a stand-in. */
@@ -95,10 +87,6 @@ function openRelayRuntimeChannel(
   // Settles the dial in flight: the cell admitted it (hello), or refused or dropped it first.
   let settleDial: ((result: { ok: true } | { ok: false; error: Error }) => void) | null = null
   const memory = config.memory ?? new RelayRuntimeDialMemory()
-  const calls = createRelayCredentialCalls(
-    pairedRuntimeConnectionToken(connection),
-    (payload) => link?.sendText(payload) ?? false
-  )
   const takeDial = () => {
     const settle = settleDial
     settleDial = null
@@ -106,7 +94,7 @@ function openRelayRuntimeChannel(
   }
   const shut = (): void => {
     state = 'closed'
-    calls.failAll(new Error('relay link closed'))
+    credential.close()
     cancelHold()
     link?.close()
     takeDial()?.({ ok: false, error: new RelayDialAbortedError() })
@@ -117,22 +105,23 @@ function openRelayRuntimeChannel(
       events.onClosed(error, close ? 'socket_close' : 'protocol_error', close)
     }
   }
-  // A closed link's credential work must not overwrite what a newer link keeps.
-  const liveStore = {
-    entry: config.store.entry,
-    save: (next: SharedHostLinkEntry) => {
-      if (state !== 'closed') {
-        config.store.save(next)
-      }
-    },
-    randomBytes: config.randomBytes,
-    newId: config.newId
-  }
   // Read again for each dial: the director may have named another cell since.
   const cell = () => {
     const current = config.store.entry() ?? entry
     return current.resume?.relay ?? current.offer!.relay
   }
+  const credential = relayLinkCredential({
+    keeper: config.credentialKeeper,
+    dial,
+    store: config.store,
+    live: () => state !== 'closed',
+    cell,
+    deviceToken: pairedRuntimeConnectionToken(connection),
+    send: (plaintext) => link?.sendText(plaintext) ?? false,
+    end,
+    randomBytes: config.randomBytes,
+    newId: config.newId
+  })
   const fail = (error: Error): void => {
     if (state === 'closed' || error instanceof RelayDialAbortedError) {
       return
@@ -179,6 +168,7 @@ function openRelayRuntimeChannel(
         events.onTransportOpen()
       },
       onHello: (hello) => {
+        credential.hello(hello)
         if (
           dial.kind === 'resume' &&
           (hello.credentialKind !== 'resume' || hello.acceptedCredentialVersion !== dial.version)
@@ -202,44 +192,17 @@ function openRelayRuntimeChannel(
       onAuthenticated: () => {
         memory.noteConnected()
         events.onAnswer()
-        // Invite, or an install that may have committed: install (idempotent per reqId) before
-        // anything else. Resume: renew alongside.
-        const mode = dial.kind === 'resume' ? 'renew' : 'install'
-        const kept = keepRelayResumeCredential(calls.port, mode, liveStore, 'runtime')
-        const becomeReady = (): void => {
+        credential.authenticated(() => {
           if (state !== 'closed' && !ready) {
             ready = true
             events.onAuthenticated()
           }
-        }
-        if (mode === 'renew') {
-          becomeReady()
-          // Like the share link: a failed renewal is logged; the next dial confirms again.
-          void kept.catch((error: unknown) => {
-            if (state !== 'closed') {
-              console.warn('[remote-runtime] Relay resume renewal failed', errorMessage(error))
-            }
-          })
-          return
-        }
-        void kept.then(becomeReady, (error: unknown) => {
-          // Admitted, yet the host can't confirm the install: drop it rather than redial it forever.
-          const current = dial.kind === 'pending-resume' ? config.store.entry() : undefined
-          if (current && state !== 'closed') {
-            config.store.save(withoutRefusedDial(current, dial))
-          }
-          end(
-            new RemoteRuntimeClientError(
-              'relay_credential_install_failed',
-              `Could not keep this server's Relay pairing: ${errorMessage(error)}`
-            )
-          )
         })
       },
       onText: (plaintext) => {
         events.onAnswer()
         events.onActivity?.()
-        if (!calls.answer(plaintext) && ready) {
+        if (!credential.text(plaintext) && ready) {
           events.onText(plaintext)
         }
       },
@@ -297,13 +260,6 @@ function openRelayRuntimeChannel(
       ready && (link?.sendBinary(plaintext) ?? false),
     close: shut
   }
-}
-
-/** A refused pending resume never committed: drop it, so the next dial installs on the invite. */
-function withoutRefusedDial(entry: SharedHostLinkEntry, dial: RelayRuntimeDial) {
-  return dial.kind === 'pending-resume'
-    ? { ...entry, pendingResume: undefined }
-    : withoutRefusedCredential(entry, dial)
 }
 
 function credentialUnavailableError(): RemoteRuntimeClientError {

@@ -103,6 +103,9 @@ export class MobileSocketWiring {
 
   dispose = (): void => clearInterval(this.ephemeralSweep)
 
+  /** Sends the host's own message, unasked, over this socket's authenticated e2ee channel. */
+  push = (ws: WebSocket, message: unknown): void => this.channels.get(ws)?.pushControl(message)
+
   /** Closes each signed-in socket `ended` names, at once, as a revoke closes its device's. */
   closeSockets(ended: (socket: AuthenticatedMobileSocket) => boolean): void {
     for (const socket of Array.from(this.authenticatedSockets.values())) {

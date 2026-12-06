@@ -314,6 +314,11 @@ export class E2EEChannel {
     this.onError(1013, 'Outbound reply buffer overflow')
   }
 
+  /** A message the host sends unasked, sealed like a reply; dropped once the channel is gone. */
+  pushControl(message: unknown): void {
+    this.sendEncryptedControl(message)
+  }
+
   private sendEncryptedControl(message: unknown): void {
     if (this.v2Session) {
       this.enqueueV2({ kind: 'text', plaintext: JSON.stringify(message) }, 'control')

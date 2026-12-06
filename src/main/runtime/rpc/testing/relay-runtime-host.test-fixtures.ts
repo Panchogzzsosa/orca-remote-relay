@@ -1,5 +1,6 @@
 // A real host behind a stand-in Relay cell, and a desktop paired to it over Relay only: the cell
-// admits the host's invite until a resume credential is installed, then that credential.
+// admits the host's invite until a resume credential is installed, then that credential. The host
+// enrolls a second factor, so its desktop verifies before the host pushes its resume credential.
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -32,6 +33,12 @@ import type { RelayRevokeOutboxItem } from '../../mobile-cloud-relay/pairing/rel
 import { deriveRelayHostId } from '../../mobile-cloud-relay/director/relay-http-client'
 import { STATUS_METHODS } from '../methods/host-management/status'
 import { PAIRING_METHODS } from '../methods/pairing/pairing'
+import { SECOND_FACTOR_METHODS } from '../methods/second-factor/second-factor'
+import {
+  enrollRelaySecondFactor,
+  verifyAndKeepRelayCredential,
+  verifyRelaySecondFactor
+} from './relay-runtime-second-factor.test-fixtures'
 import { OrcaRuntimeService } from '../../orca-runtime'
 import { CloudRelayTransport } from '../transports/relay-transport'
 import { OrcaRuntimeRpcServer } from '../server/runtime-rpc'
@@ -40,6 +47,7 @@ import { startRelayProtocolCellStandIn } from './relay-protocol-cell-stand-in'
 import { controlLinkOptions } from '../../../ipc/runtime-environments/connections/runtime-environment-relay-link'
 
 export const RELAY_TEST_INVITE = 'I'.repeat(43)
+const METHODS = [...STATUS_METHODS, ...PAIRING_METHODS, ...SECOND_FACTOR_METHODS, burst, ticks]
 const CELL_ORIGIN = 'https://cell.test'
 // Every expiry here is far in the future (2100): only acceptance matters.
 const FAR_FUTURE = 4_102_444_800_000
@@ -47,7 +55,7 @@ const FAR_FUTURE = 4_102_444_800_000
 export async function startHostOverRelay(
   cleanups: (() => Promise<void> | void)[],
   options: {
-    /** Runs once the host committed a resume credential, before its reply leaves. */
+    /** Runs once the host committed a resume credential, before it pushes the commit. */
     afterInstallCommitted?: () => void
     control?: Partial<RemoteRuntimeSharedControlConnectionOptions>
     /** Dial through main's opener (its one-link decision and cut), not the bare Relay channel. */
@@ -67,9 +75,10 @@ export async function startHostOverRelay(
     userDataPath,
     enableWebSocket: true,
     wsPort: 0,
-    methods: options.methods ?? [...STATUS_METHODS, ...PAIRING_METHODS, burst, ticks]
+    methods: options.methods ?? METHODS
   })
   await server.start()
+  enrollRelaySecondFactor(cleanups)
   cleanups.push(async () => {
     await server.stop().catch(() => {})
     rmSync(userDataPath, { recursive: true, force: true })
@@ -263,6 +272,7 @@ export async function startHostOverRelay(
             clientCapabilities,
             randomBytes: (length) => new Uint8Array(randomBytes(length)),
             newId: randomUUID,
+            credentialKeeper: 'host',
             memory,
             resolveRelay: options.resolveRelay
           })
@@ -281,7 +291,13 @@ export async function startHostOverRelay(
     connection,
     link,
     entry: () => entry,
-    setEntry: (next: SharedHostLinkEntry | undefined) => void (entry = next)
+    setEntry: (next: SharedHostLinkEntry | undefined) => void (entry = next),
+    verify: () => verifyRelaySecondFactor(link),
+    // Main's opener keeps its entry out of reach: through it, wait for the host's commit instead.
+    verifyAndKeepCredential: () =>
+      verifyAndKeepRelayCredential(link, () =>
+        options.mainOpener ? cellState.resumeHash !== null : entry?.resume !== undefined
+      )
   }
 }
 

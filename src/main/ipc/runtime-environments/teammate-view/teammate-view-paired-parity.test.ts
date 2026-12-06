@@ -26,7 +26,10 @@ import { OrcaRuntimeService } from '../../../runtime/orca-runtime'
 import { OrcaRuntimeRpcServer } from '../../../runtime/rpc/server/runtime-rpc'
 import { STATUS_METHODS } from '../../../runtime/rpc/methods/host-management/status'
 import { PAIRING_METHODS } from '../../../runtime/rpc/methods/pairing/pairing'
-import { ticks } from '../../../runtime/rpc/testing/one-link-burst-streams.test-fixtures'
+import {
+  TICKS_METHOD,
+  ticks
+} from '../../../runtime/rpc/testing/one-link-burst-streams.test-fixtures'
 import { RpcDispatcher } from '../../../runtime/rpc/dispatcher'
 import { ALL_RPC_METHODS } from '../../../runtime/rpc/methods/rpc-method-registry'
 import {
@@ -175,7 +178,7 @@ it('leaves normal paired-server connect, getStatus, call and subscribe byte-iden
       const frames: Response[] = []
       const sub = await subscribeRuntimeEnvironmentFromPreload(
         at.ipc,
-        { selector: environmentId, method: 'test.ticks', params: null },
+        { selector: environmentId, method: TICKS_METHOD, params: null },
         { onResponse: (response) => frames.push(response) }
       )
       await vi.waitFor(() => expect(frames.length).toBeGreaterThanOrEqual(2), { timeout: 10_000 })

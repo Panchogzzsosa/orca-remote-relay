@@ -77,6 +77,8 @@ export function relayControlChannelOpener(
       clientCapabilities,
       randomBytes: (length) => new Uint8Array(randomBytes(length)),
       newId: randomUUID,
+      // A share installs its own credential; a relay-paired desktop's host pushes it (D4).
+      credentialKeeper: sharedHostRelay ? 'client' : 'host',
       memory
     })
     return (events) => {

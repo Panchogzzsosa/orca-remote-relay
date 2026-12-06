@@ -38,8 +38,6 @@ import {
 } from '../../../daemon/endpoint/publication/daemon-socket-endpoint-path'
 import { errorMessage } from '../../../../shared/errors/error-message'
 import { forgetPeerViewPicks } from '../../../bots/team-share/teammate-peer-view-request'
-import { relayConnections } from './pairing/second-factor/second-factor-verifier'
-import { trackRelaySocket } from './pairing/second-factor/second-factor-gate'
 import {
   loadHostDescriptor,
   publishHostDescriptor
@@ -253,6 +251,9 @@ export class RuntimeRpcLifecycle extends RuntimeRpcWebSocketDispatch {
       ...(this.botShareDevices ? { botShareDevices: this.botShareDevices } : {}),
       e2eeKeypair,
       onText: (socket, plaintext, reply, sendBinary) => {
+        if (this.relayCredentialKept(socket, plaintext)) {
+          return
+        }
         void this.trackSocketRequest(socket, plaintext, reply, () =>
           this.handleWebSocketMessage(
             plaintext,
@@ -270,7 +271,7 @@ export class RuntimeRpcLifecycle extends RuntimeRpcWebSocketDispatch {
       },
       onReady: (socket, firstPairedDevice) => {
         connectionLog.record('connected', socket)
-        trackRelaySocket(deviceRegistry.resolveAuthenticatedPrincipal(socket.device), socket, this)
+        this.relaySocketReady(socket, deviceRegistry)
         if (socket.transport.transport === 'direct') {
           this.authenticatedSourceRecorder.note(socket.transport.sourceClass)
         }
@@ -309,7 +310,7 @@ export class RuntimeRpcLifecycle extends RuntimeRpcWebSocketDispatch {
         if (!socket) {
           return
         }
-        relayConnections.forgetSocket(socket.ws)
+        this.relaySocketClosed(socket.ws)
         this.abortWebSocketDispatches(socket.ws)
         this.stagedReplies.dropSocket(socket.ws)
         this.mobileDesktopRelay?.closePhoneConnection(socket.connectionId)

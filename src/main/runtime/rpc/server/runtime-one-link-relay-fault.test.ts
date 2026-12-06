@@ -7,6 +7,7 @@ import { sendRemoteRuntimeRequestOnSocket } from '../../../../shared/remote-runt
 import { defineMethod } from '../core'
 import { startOneLinkHostBehindCell } from '../testing/one-link-host-behind-cell'
 import {
+  TICKS_METHOD,
   burst,
   openBurst,
   runningBursts,
@@ -41,7 +42,7 @@ describe('one link per host through a Relay cell', () => {
         [1, 2, 3].map((tag) => openBurst(connection, tag, cleanups))
       )
       let tickCount = 0
-      await link.subscribe('test.ticks', null, 10_000, {
+      await link.subscribe(TICKS_METHOD, null, 10_000, {
         onResponse: () => {
           tickCount += 1
         },

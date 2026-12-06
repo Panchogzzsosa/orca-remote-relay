@@ -31,10 +31,9 @@ import { registerSocketDeviceKey } from './runtime-rpc-device-key-registration'
 import { injectDeviceScope } from './runtime-rpc-device-scope-stamp'
 import { delegatedDevicesContext } from './pairing/delegated-devices-context'
 import { classifyRuntimeLongPoll } from './runtime-rpc-long-poll'
-import { RuntimeRpcBotShareDevices } from './runtime-rpc-bot-share-devices'
+import { RuntimeRpcRelayCredentials } from './runtime-rpc-relay-credentials'
 import { exchangeSocketPairingTicket } from './runtime-rpc-pairing-ticket-exchange'
 import { createPairingDirectEndpointsReader } from './pairing/network/pairing-direct-endpoints'
-import { socketPairingRpcContext } from './runtime-rpc-socket-pairing-context'
 import { limitRuntimeRpcReplySize } from './runtime-rpc-reply-size-limit'
 import {
   effectiveStagedReplyCapabilities,
@@ -62,7 +61,7 @@ type PairedDeviceContext = Pick<
   | 'relayDeviceId'
 >
 
-export class RuntimeRpcDeviceDispatch extends RuntimeRpcBotShareDevices {
+export class RuntimeRpcDeviceDispatch extends RuntimeRpcRelayCredentials {
   protected readonly stagedReplies = new RuntimeRpcStagedReplies(() => this.runtime.getRuntimeId())
   private readonly readPairingDirectEndpoints = createPairingDirectEndpointsReader(
     () => this.transports.find((transport) => transport.kind === 'websocket')?.endpoint ?? null
@@ -234,7 +233,7 @@ export class RuntimeRpcDeviceDispatch extends RuntimeRpcBotShareDevices {
         // A stream on a channel reads by what its own socket would have declared.
         clientCapabilities: channel?.capabilities.current ?? caps,
         capabilitySource: channel?.capabilities ?? authenticatedSocket?.capabilitySource,
-        pairing: socketPairingRpcContext(this.mobileRelayPairingProvider, authenticatedSocket),
+        pairing: this.socketPairingContext(authenticatedSocket, paired),
         ...paired,
         signal,
         sendBinary: channel?.sendBinary ?? sendBinary,

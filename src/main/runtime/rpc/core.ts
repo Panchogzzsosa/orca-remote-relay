@@ -74,6 +74,8 @@ export type DeviceSelfRpcContext = {
 export type PairingRpcContext = {
   getEndpoints(params: PairingGetEndpointsParams): Promise<PairingGetEndpointsResult>
   provisionRelay(params: PairingProvisionRelayParams): Promise<DeviceCredentialInstalled>
+  /** This socket's device just passed its second factor: the host may keep its Relay credential. */
+  afterSecondFactorVerified?: () => void
 }
 
 // Only the host owner's local transport provides pairing administration.

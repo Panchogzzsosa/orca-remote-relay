@@ -16,7 +16,11 @@ export const SECOND_FACTOR_METHODS = [
       if (!ctx.pairedDeviceId) {
         throw new Error('second_factor_device_unknown')
       }
-      return await secondFactorEnrollment.verify(ctx.pairedDeviceId, code)
+      const result = await secondFactorEnrollment.verify(ctx.pairedDeviceId, code)
+      if (result.ok) {
+        ctx.pairing?.afterSecondFactorVerified?.()
+      }
+      return result
     }
   })
 ]
