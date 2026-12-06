@@ -1,6 +1,5 @@
 // D7: a lock closes every relay-paired connection; an expired verification closes only that device's.
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { WebSocket } from 'ws'
 import type { EnrollmentRecord } from './second-factor-enrollment-store'
 import { REVERIFY_MS, trackRelaySocket } from './second-factor-gate'
 import { SecondFactorEnrollmentSlot, type EnrollmentRecordStore } from './second-factor-verifier'
@@ -56,12 +55,12 @@ describe('relay connection registry', () => {
         credentialKind: 'resume'
       },
       transcriptHashB64: 'transcript',
-      ws: relaySocket as unknown as WebSocket
+      ws: relaySocket
     })
     trackRelaySocket(directDevice, {
       transport: { transport: 'direct' },
       transcriptHashB64: 'transcript',
-      ws: directSocket as unknown as WebSocket
+      ws: directSocket
     })
     tracked.push(relaySocket, directSocket)
 

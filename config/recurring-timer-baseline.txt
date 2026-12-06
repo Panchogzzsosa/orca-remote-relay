@@ -55,6 +55,7 @@
 1 src/main/runtime/mobile-cloud-relay/desktop-relay-service.ts
 1 src/main/runtime/rpc/methods/orchestration/messaging/check-run.ts
 1 src/main/runtime/rpc/mobile/mobile-socket-wiring.ts
+1 src/main/runtime/rpc/server/pairing/second-factor/relay-connection-registry.ts # why: D7 expiry sweep every 30 s, unref'd and cleared at server stop; REVERIFY_MS lapses with no event to push it
 1 src/main/runtime/rpc/server/runtime-metadata-ownership-watch.ts
 1 src/main/runtime/rpc/transports/unix-socket-transport.ts
 1 src/main/runtime/rpc/transports/websocket/remote-runtime-server-heartbeat.ts
