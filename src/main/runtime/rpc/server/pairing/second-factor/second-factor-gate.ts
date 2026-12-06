@@ -16,6 +16,24 @@ export type RelayStamp = {
   relayDeviceId?: string
 }
 
+// D5 option 1, default deny: a relay-paired runtime device calls only these, never pairing-admin.
+export const RELAY_PAIRED_ALLOWED_METHOD_PREFIXES = ['terminal.', 'worktree.'] as const
+
+// Why: the client's handshake, ping and identity check (status.get) run before the code prompt.
+// The capability update only records a phone socket's own capabilities; a runtime device's throws.
+export const RELAY_PAIRED_PRE_VERIFICATION_METHODS: ReadonlySet<string> = new Set([
+  SECOND_FACTOR_VERIFY_METHOD,
+  'status.get',
+  'runtime.clientCapabilities.update'
+])
+
+export function isRelayPairedMethodAllowed(method: string): boolean {
+  return (
+    RELAY_PAIRED_PRE_VERIFICATION_METHODS.has(method) ||
+    RELAY_PAIRED_ALLOWED_METHOD_PREFIXES.some((prefix) => method.startsWith(prefix))
+  )
+}
+
 export type RelayGateVerdict =
   | { allowed: true }
   | { allowed: false; reason: 'second-factor-required' | 'locked' }
@@ -32,7 +50,7 @@ export function gateRelayRuntimeCall(args: {
   if (record && isLocked(record.lockout, nowMs)) {
     return { allowed: false, reason: 'locked' }
   }
-  if (args.method === SECOND_FACTOR_VERIFY_METHOD) {
+  if (RELAY_PAIRED_PRE_VERIFICATION_METHODS.has(args.method)) {
     return { allowed: true }
   }
   const verified =
@@ -64,8 +82,13 @@ export function relayStampOf(
   }
 }
 
+function lockedRefusal(): [code: string, message: string] {
+  return ['locked', 'Too many wrong codes; remote access is locked for a while']
+}
+
 /** Every refusal before admission, in order: a verify sent to another host (any caller), then for a
- *  relay-paired caller legacy framing and the gate. */
+ *  relay-paired caller legacy framing, the lock, the allowlist and the verification. Both entries
+ *  run this before the caller scope, so relayCredentialSelf is never reached for such a caller. */
 export function refuseRelayPairedCall(
   stamp: RelayStamp,
   call: { method: string; executionHost?: unknown },
@@ -83,6 +106,12 @@ export function refuseRelayPairedCall(
   if (stamp.framing !== 'v2') {
     return ['forbidden', 'Relay-paired devices must connect with v2 end-to-end encryption']
   }
+  if (record && isLocked(record.lockout, nowMs)) {
+    return lockedRefusal()
+  }
+  if (!isRelayPairedMethodAllowed(call.method)) {
+    return ['forbidden', `Method '${call.method}' is not available to a device paired over Relay`]
+  }
   const verdict =
     stamp.relayDeviceId === undefined
       ? ({ allowed: false, reason: 'second-factor-required' } as const)
@@ -96,7 +125,7 @@ export function refuseRelayPairedCall(
     return null
   }
   return verdict.reason === 'locked'
-    ? ['locked', 'Too many wrong codes; remote access is locked for a while']
+    ? lockedRefusal()
     : ['second-factor-required', 'Enter the code from your authenticator app to continue']
 }
 
