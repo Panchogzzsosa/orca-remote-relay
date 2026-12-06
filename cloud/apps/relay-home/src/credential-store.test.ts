@@ -143,17 +143,23 @@ describe('HomeRelayCredentialStore', () => {
   describe('hasLiveHostCredential', () => {
     it('is true for an unrevoked, unexpired resume credential, up to the boundary', () => {
       provision({ expiresAtMs: 1000 })
-      expect(store.hasLiveHostCredential('host-1', 1000)).toBe(true)
-      expect(store.hasLiveHostCredential('host-1', 1001)).toBe(false)
+      expect(store.hasLiveHostCredential('host-1', 1000, OWNER)).toBe(true)
+      expect(store.hasLiveHostCredential('host-1', 1001, OWNER)).toBe(false)
+    })
+
+    it('is false when the credential belongs to another owner', () => {
+      provision()
+      expect(store.hasLiveHostCredential('host-1', 1, 'someone-else')).toBe(false)
+      expect(store.hasLiveHostCredential('host-1', 1, OWNER)).toBe(true)
     })
 
     it('is false for an unknown host, a revoked host, or a host with only an invite', () => {
-      expect(store.hasLiveHostCredential('host-1', 1)).toBe(false)
+      expect(store.hasLiveHostCredential('host-1', 1, OWNER)).toBe(false)
       provision({ relayHostId: 'host-invite', kind: 'invite', credentialHash: INVITE_HASH })
-      expect(store.hasLiveHostCredential('host-invite', 1)).toBe(false)
+      expect(store.hasLiveHostCredential('host-invite', 1, OWNER)).toBe(false)
       provision()
       store.revoke('host-1')
-      expect(store.hasLiveHostCredential('host-1', 1)).toBe(false)
+      expect(store.hasLiveHostCredential('host-1', 1, OWNER)).toBe(false)
     })
   })
 })

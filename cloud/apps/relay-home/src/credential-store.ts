@@ -111,14 +111,17 @@ export class HomeRelayCredentialStore {
     return toBinding(row)
   }
 
-  hasLiveHostCredential(relayHostId: string, nowMs: number): boolean {
+  // The owner is required so a caller cannot admit a host without binding it to the
+  // verified account (controller ruling R1: credential owner must equal the token sub).
+  hasLiveHostCredential(relayHostId: string, nowMs: number, ownerSub: string): boolean {
     const row = this.db
       .prepare(
         `SELECT 1 AS live FROM credentials
-         WHERE relay_host_id = ? AND kind = 'resume' AND revoked = 0 AND expires_at_ms >= ?
+         WHERE relay_host_id = ? AND owner_sub = ? AND kind = 'resume' AND revoked = 0
+           AND expires_at_ms >= ?
          LIMIT 1`
       )
-      .get(relayHostId, nowMs)
+      .get(relayHostId, ownerSub, nowMs)
     return row !== undefined
   }
 

@@ -15,7 +15,8 @@ export const HOME_RELAY_ASSIGNMENT_EPOCH = 1
 export function createDirectorRoutes(args: { publicOrigin: string; now: () => number }): Hono {
   const app = new Hono()
   app.post('/v1/resolve', async (context) => {
-    if (Number(context.req.header('content-length') ?? 0) > RELAY_PROTOCOL_LIMITS.maxHttpBodyBytes) {
+    const declaredLength = Number(context.req.header('content-length') ?? 0)
+    if (declaredLength > RELAY_PROTOCOL_LIMITS.maxHttpBodyBytes) {
       return context.json({ error: 'request_too_large' }, 413)
     }
     // Malformed JSON is a bad request, the same as a body that fails the schema.
