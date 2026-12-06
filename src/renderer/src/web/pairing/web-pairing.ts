@@ -2,6 +2,7 @@ import {
   RuntimeHostDescriptorSchema,
   type RuntimeHostDescriptor
 } from '../../../../shared/remote-runtime/host-status/runtime-host-descriptor'
+import type { PairingOffer } from '../../../../shared/remote-runtime/pairing/mobile-relay-pairing-offer'
 import { normalizePairingBase64 } from '../../../../shared/remote-runtime/pairing/mobile-pairing-base64'
 import { PAIRING_INPUT_MAX_CHARACTERS } from '../../../../shared/remote-runtime/pairing/mobile-pairing-protocol-limits'
 import type { DeviceScope } from '../../../../shared/remote-runtime/session-graph/runtime-session-contracts'
@@ -18,7 +19,7 @@ type SavedServerIdentity = Pick<StoredWebRuntimeEnvironment, 'hostDescriptor'> &
 const PAIRING_OFFER_VERSION = 2
 
 export type WebPairingOffer = {
-  v: typeof PAIRING_OFFER_VERSION
+  v: PairingOffer['v']
   endpoint: string
   deviceToken: string
   publicKeyB64: string

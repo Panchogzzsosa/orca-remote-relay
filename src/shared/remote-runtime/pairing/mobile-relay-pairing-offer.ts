@@ -9,6 +9,7 @@ import { RuntimeHostDescriptorSchema } from '../host-status/runtime-host-descrip
 import { lazyZodSchema } from '../../schema/lazy-zod-schema'
 
 export const PAIRING_OFFER_VERSION = 2
+export const RUNTIME_RELAY_OFFER_VERSION = 3
 const PairingScopeSchema = lazyZodSchema(() => z.enum(['mobile', 'runtime']))
 const BASE64URL_16_PATTERN = /^[A-Za-z0-9_-]{16}$/
 const BASE64URL_43_PATTERN = /^[A-Za-z0-9_-]{43}$/
@@ -75,7 +76,7 @@ export function createPairingOfferSchema(now: () => number = () => Date.now()) {
 
   return z
     .object({
-      v: z.literal(PAIRING_OFFER_VERSION),
+      v: z.union([z.literal(PAIRING_OFFER_VERSION), z.literal(RUNTIME_RELAY_OFFER_VERSION)]),
       endpoint: z.string().min(1).max(PAIRING_ENDPOINT_MAX_CHARACTERS),
       deviceToken: z.string().min(1).max(PAIRING_DEVICE_TOKEN_MAX_CHARACTERS),
       // Pairing pins the Curve25519 key; verify relayHostId from its decoded bytes later.
@@ -87,12 +88,19 @@ export function createPairingOfferSchema(now: () => number = () => Date.now()) {
       hostDescriptor: RuntimeHostDescriptorSchema.optional().catch(undefined)
     })
     .superRefine((offer, ctx) => {
-      if (offer.relay && offer.scope === 'runtime') {
-        // Relay v1 supports mobile only; runtime offers would promise unsupported routing/credentials.
+      if (offer.relay && offer.scope === 'runtime' && offer.v < RUNTIME_RELAY_OFFER_VERSION) {
         ctx.addIssue({
           code: 'custom',
           path: ['relay'],
-          message: 'Relay is invalid for runtime scope'
+          message: 'Relay v1 supports mobile only'
+        })
+      }
+      if (offer.v === RUNTIME_RELAY_OFFER_VERSION && !(offer.relay && offer.scope === 'runtime')) {
+        // Why: a scopeless offer defaults to mobile, so v3 must name runtime explicitly.
+        ctx.addIssue({
+          code: 'custom',
+          path: ['v'],
+          message: 'Offer v3 requires runtime scope and a relay'
         })
       }
       if (offer.relay && !isCanonicalBase64Key(offer.publicKeyB64)) {
