@@ -1,0 +1,59 @@
+import { ResolveResponseSchema } from '@orca-cloud/relay-contract/director-messages'
+import { ASSIGNMENT_LIMITS } from '@orca-cloud/relay-contract/assignment-invariants'
+import { describe, expect, it } from 'vitest'
+import { createDirectorRoutes, HOME_RELAY_ASSIGNMENT_EPOCH } from './director.js'
+
+const ORIGIN = 'https://relay.example.com'
+const NOW = 1_700_000_000_000
+const validBody = {
+  v: 1,
+  relayHostId: 'AAAAAAAAAAAAAAAA',
+  resumeToken: 'B'.repeat(43)
+}
+
+function post(body: unknown, headers: Record<string, string> = {}): Promise<Response> {
+  const app = createDirectorRoutes({ publicOrigin: ORIGIN, now: () => NOW })
+  return Promise.resolve(
+    app.request('/v1/resolve', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: typeof body === 'string' ? body : JSON.stringify(body)
+    })
+  )
+}
+
+describe('director resolve', () => {
+  it('answers with its own origin in the strict shape the client parses', async () => {
+    const response = await post(validBody)
+    expect(response.status).toBe(200)
+    const parsed = ResolveResponseSchema.parse(await response.json())
+    expect(parsed).toEqual({
+      v: 1,
+      cellUrl: ORIGIN,
+      assignmentEpoch: HOME_RELAY_ASSIGNMENT_EPOCH,
+      leaseExpiresAt: NOW + ASSIGNMENT_LIMITS.activityLeaseMs
+    })
+  })
+
+  it('does not validate the resume token against any store (routing only)', async () => {
+    const response = await post({ ...validBody, resumeToken: 'C'.repeat(43) })
+    expect(response.status).toBe(200)
+  })
+
+  it('refuses a body that does not match ResolveRequestSchema', async () => {
+    for (const body of [
+      'not json',
+      { ...validBody, relayHostId: 'short' },
+      { ...validBody, extra: true },
+      { v: 1, relayHostId: validBody.relayHostId }
+    ]) {
+      const response = await post(body)
+      expect(response.status).toBe(400)
+    }
+  })
+
+  it('refuses an oversized body', async () => {
+    const response = await post(validBody, { 'content-length': String(64 * 1024) })
+    expect(response.status).toBe(413)
+  })
+})
