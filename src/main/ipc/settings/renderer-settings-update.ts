@@ -28,6 +28,8 @@ export function sanitizeRendererSettingsUpdate(
   delete sanitizedArgs.workspaceBoardAvailable
   // Telemetry identity, consent, and cohorts are main-owned.
   delete sanitizedArgs.telemetry
+  // Only remoteAccess:enable may turn it on, after its enrollment gates.
+  delete sanitizedArgs.remoteAccessEnabled
   if (
     'browserPasswordsFillRequiresReauth' in sanitizedArgs &&
     typeof sanitizedArgs.browserPasswordsFillRequiresReauth !== 'boolean'

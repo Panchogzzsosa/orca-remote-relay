@@ -1,6 +1,13 @@
 import { join } from 'node:path'
 import { guardedSafeStorage } from '../../host/safe-storage-availability'
 import { registerSecondFactorEnrollmentHandlers } from '../../ipc/runtime-environments/connectivity/second-factor-enrollment-handlers'
+import { registerRemoteAccessHandlers } from '../../ipc/runtime-environments/connectivity/remote-access-handlers'
+import {
+  RemoteAccessControl,
+  type RemoteAccessControlDeps
+} from '../../runtime/rpc/server/pairing/remote-access-control'
+import type { OrcaRuntimeRpcServer } from '../../runtime/rpc/server/runtime-rpc'
+import { runtimeRelayPairingTestSwitchOn } from '../../../shared/remote-runtime/pairing/runtime-relay-endpoint'
 import { assertRelayCredentialStorable } from '../../runtime/rpc/server/pairing/second-factor/linux-keyring'
 import { SecondFactorEnrollment } from '../../runtime/rpc/server/pairing/second-factor/second-factor-enrollment'
 import { SecondFactorEnrollmentStore } from '../../runtime/rpc/server/pairing/second-factor/second-factor-enrollment-store'
@@ -28,7 +35,14 @@ function isSecureStorageAvailable(): boolean {
 }
 
 /** R9-1, R10-1, R15-11: attach the guarded store, register IPC, await the load; failure stays null. */
-export async function startSecondFactorEnrollment(userDataPath: string): Promise<void> {
+export async function startSecondFactorEnrollment(
+  userDataPath: string,
+  remoteAccess: {
+    runtimeRpc: OrcaRuntimeRpcServer
+    settings: RemoteAccessControlDeps['settings']
+    relayStatus: RemoteAccessControlDeps['relayStatus']
+  }
+): Promise<void> {
   const store = new SecondFactorEnrollmentStore({
     filePath: join(userDataPath, ENROLLMENT_FILE_NAME),
     encrypt: (plain) => guardedSafeStorage.encryptString(plain),
@@ -36,13 +50,25 @@ export async function startSecondFactorEnrollment(userDataPath: string): Promise
   })
   secondFactorEnrollment.attachStore(store)
   const loaded = secondFactorEnrollment.loadFromDisk()
-  registerSecondFactorEnrollmentHandlers(
-    new SecondFactorEnrollment({
-      slot: secondFactorEnrollment,
-      connections: relayConnections,
-      isSecureStorageAvailable
-    }),
-    loaded
-  )
+  const enrollment = new SecondFactorEnrollment({
+    slot: secondFactorEnrollment,
+    connections: relayConnections,
+    isSecureStorageAvailable
+  })
+  registerSecondFactorEnrollmentHandlers(enrollment, loaded)
+  const { runtimeRpc } = remoteAccess
+  const control = new RemoteAccessControl({
+    enrollmentStatus: async () => enrollment.status(),
+    testSwitchOn: runtimeRelayPairingTestSwitchOn,
+    relayStatus: remoteAccess.relayStatus,
+    settings: remoteAccess.settings,
+    grants: {
+      list: () => runtimeRpc.getDeviceRegistry()?.listDevices({ fresh: true }) ?? [],
+      revoke: (deviceId) => runtimeRpc.revokeRuntimeAccess(deviceId)
+    }
+  })
+  // Set before the server starts, so no relay access link is minted while the flag is off.
+  runtimeRpc.remoteAccessGate = () => control.mayMintAccessLink()
+  registerRemoteAccessHandlers(control, loaded)
   await loaded
 }

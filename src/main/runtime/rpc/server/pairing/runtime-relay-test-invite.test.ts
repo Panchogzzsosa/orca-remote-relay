@@ -52,13 +52,18 @@ const binding = {
   ownerIdentityKey: 'owner'
 }
 
-function host(createPairingRelay: MobileRelayPairingProvider['createPairingRelay'], bound = true) {
+function host(
+  createPairingRelay: MobileRelayPairingProvider['createPairingRelay'],
+  bound = true,
+  remoteAccessEnabled = true
+) {
   const provider: Pick<MobileRelayPairingProvider, 'createPairingRelay'> = { createPairingRelay }
   return {
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the invite reads only createPairingRelay
     provider: () => Promise.resolve(provider as MobileRelayPairingProvider),
     bind: vi.fn(() => Promise.resolve(bound)),
-    retain: vi.fn()
+    retain: vi.fn(),
+    remoteAccessEnabled: () => remoteAccessEnabled
   }
 }
 
@@ -66,6 +71,17 @@ it('leaves the offer as is unless the test pairing is on', async () => {
   const mint = vi.fn(() => Promise.resolve({ relay, binding }))
   expect(await withTestRelayInvite(offer, host(mint))).toBe(offer)
   expect(mint).not.toHaveBeenCalled()
+})
+
+it('mints no relay access link while remote access is off, and returns the direct offer', async () => {
+  vi.stubEnv('ORCA_TEST_RUNTIME_RELAY_PAIRING', '1')
+  const mint = vi.fn(() => Promise.resolve({ relay, binding }))
+  const off = host(mint, true, false)
+  const result = await withTestRelayInvite(offer, off)
+  expect(result).toBe(offer)
+  expect('relayAccessLink' in result).toBe(false)
+  expect(mint).not.toHaveBeenCalled()
+  expect(off.bind).not.toHaveBeenCalled()
 })
 
 it('adds a bound Relay invite, and says so when minting or binding it fails', async () => {
@@ -112,6 +128,7 @@ it('keeps a desktop paired from a v3 Relay offer at runtime scope once it signs 
   })
   await server.start()
   try {
+    server.remoteAccessGate = () => true
     server.setMobileRelayPairingProvider({
       createPairingRelay: (relayDeviceId) =>
         Promise.resolve({

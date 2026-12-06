@@ -4,6 +4,17 @@ import type { MobilePairingConnectionMode } from '../../../shared/remote-runtime
 import type { RuntimePairingReach } from '../../../shared/remote-runtime/pairing/runtime-pairing-reach'
 import type { MobileRelayMintFailure } from '../../../shared/remote-runtime/relay/mobile-relay-mint-failure'
 import type { RuntimeAccessGrant } from '../../../shared/remote-runtime/host-catalog/runtime-access-grants'
+import type {
+  RemoteAccessDisableResult,
+  RemoteAccessEnableResult,
+  RemoteAccessStatus
+} from '../../../shared/remote-runtime/pairing/remote-access-contract'
+import type {
+  SecondFactorConfirmResult,
+  SecondFactorEnrollmentStatus,
+  SecondFactorEnrollResult,
+  SecondFactorResetResult
+} from '../../../shared/remote-runtime/pairing/second-factor-enrollment-contract'
 
 export type MobileApi = {
   listNetworkInterfaces: () => Promise<{
@@ -99,4 +110,17 @@ export type MobileApi = {
   consumePendingPairingNotifications?: () => Promise<DesktopPairingNotification[]>
   /** Fires when a CLI-minted pairing offer is created or a newly paired device connects for the first time. */
   onPairingNotification?: (callback: () => void) => () => void
+  /** "Allow remote access"; the access link itself comes from getRuntimePairingUrl while it is on. */
+  remoteAccess: {
+    status: () => Promise<RemoteAccessStatus>
+    enable: () => Promise<RemoteAccessEnableResult>
+    /** Revokes the relay-paired runtime grants; direct grants and the enrollment stay. */
+    disable: () => Promise<RemoteAccessDisableResult>
+  }
+  secondFactorEnrollment: {
+    status: () => Promise<SecondFactorEnrollmentStatus>
+    enroll: () => Promise<SecondFactorEnrollResult>
+    confirm: (args: { code: string }) => Promise<SecondFactorConfirmResult>
+    reset: () => Promise<SecondFactorResetResult>
+  }
 }

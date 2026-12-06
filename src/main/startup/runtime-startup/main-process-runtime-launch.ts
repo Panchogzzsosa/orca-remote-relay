@@ -168,15 +168,17 @@ async function launchDesktopMode(
     throw new Error('runtime_rpc_unavailable')
   }
   // R10-1: the slot loads from disk before the server accepts a relay socket; a failed load is default deny.
-  const secondFactorLoaded = startSecondFactorEnrollment(getCanonicalUserDataPath()).catch(
-    (error: unknown) => {
-      // Only the name: a message could carry file or keychain detail.
-      const name = error instanceof Error ? error.name : 'unknown'
-      console.error(
-        `[runtime] second-factor enrollment startup failed (${name}); remote access stays refused`
-      )
-    }
-  )
+  const secondFactorLoaded = startSecondFactorEnrollment(getCanonicalUserDataPath(), {
+    runtimeRpc,
+    settings: () => state.store,
+    relayStatus: getDesktopRelayStatus
+  }).catch((error: unknown) => {
+    // Only the name: a message could carry file or keychain detail.
+    const name = error instanceof Error ? error.name : 'unknown'
+    console.error(
+      `[runtime] second-factor enrollment startup failed (${name}); remote access stays refused`
+    )
+  })
   // PTY spawn gates permit parallel window/RPC startup without racing daemon-provider adoption.
   const [win, runtimeRpcStartResult] = await Promise.all([
     Promise.resolve(desktopWindow ?? openMainWindow()),

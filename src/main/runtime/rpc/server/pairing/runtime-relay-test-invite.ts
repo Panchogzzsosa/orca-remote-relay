@@ -18,7 +18,7 @@ import {
 /**
  * Test-only, dev builds (runtime-relay-endpoint.ts): adds a Relay invite to a paired-desktop offer,
  * as a phone offer carries one, binds the device to it, and adds the matching relay access link.
- * Off, the offer is returned as is.
+ * With the switch off or remote access off (R15b1-3), the offer is returned as is.
  */
 export async function withTestRelayInvite<T extends { pairingUrl: string; deviceId: string }>(
   offer: T,
@@ -26,9 +26,10 @@ export async function withTestRelayInvite<T extends { pairingUrl: string; device
     provider: () => Promise<MobileRelayPairingProvider | null>
     bind: (deviceId: string, binding: RelayDeviceBinding) => Promise<boolean>
     retain: (deviceId: string, binding: RelayDeviceBinding) => void
+    remoteAccessEnabled: () => boolean
   }
 ): Promise<(T & { relayAccessLink?: string }) | PairingOfferUnavailable> {
-  if (!runtimeRelayPairingTestSwitchOn()) {
+  if (!runtimeRelayPairingTestSwitchOn() || !host.remoteAccessEnabled()) {
     return offer
   }
   const provider = await host.provider()
@@ -43,6 +44,11 @@ export async function withTestRelayInvite<T extends { pairingUrl: string; device
     return pairingUnavailable('relay_mint_failed', 'Could not create a Relay invite.')
   }
   const { relay, binding } = minted
+  // Turned off during the mint: its revoke pass may already have run, so never store this binding.
+  if (!host.remoteAccessEnabled()) {
+    host.retain(offer.deviceId, binding)
+    return pairingUnavailable('relay_mint_failed', 'Remote access was turned off.')
+  }
   if (!(await host.bind(offer.deviceId, binding))) {
     host.retain(offer.deviceId, binding)
     return pairingUnavailable('relay_mint_failed', 'Could not store the Relay binding.')

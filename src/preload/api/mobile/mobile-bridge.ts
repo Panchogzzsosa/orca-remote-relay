@@ -5,6 +5,8 @@ import type { MobilePairingConnectionMode } from '../../../shared/remote-runtime
 import type { RuntimePairingReach } from '../../../shared/remote-runtime/pairing/runtime-pairing-reach'
 import type { MobileRelayMintFailure } from '../../../shared/remote-runtime/relay/mobile-relay-mint-failure'
 import type { PreloadApi } from '../../api-types'
+import { REMOTE_ACCESS_CHANNELS } from '../../../shared/remote-runtime/pairing/remote-access-contract'
+import { SECOND_FACTOR_ENROLLMENT_CHANNELS } from '../../../shared/remote-runtime/pairing/second-factor-enrollment-contract'
 
 export const mobileApi = {
   listNetworkInterfaces: (): Promise<{
@@ -111,5 +113,19 @@ export const mobileApi = {
     const listener = () => callback()
     ipcRenderer.on('mobile:pairingNotification', listener)
     return () => ipcRenderer.removeListener('mobile:pairingNotification', listener)
+  },
+
+  remoteAccess: {
+    status: () => ipcRenderer.invoke(REMOTE_ACCESS_CHANNELS.status),
+    enable: () => ipcRenderer.invoke(REMOTE_ACCESS_CHANNELS.enable),
+    disable: () => ipcRenderer.invoke(REMOTE_ACCESS_CHANNELS.disable)
+  },
+
+  secondFactorEnrollment: {
+    status: () => ipcRenderer.invoke(SECOND_FACTOR_ENROLLMENT_CHANNELS.status),
+    enroll: () => ipcRenderer.invoke(SECOND_FACTOR_ENROLLMENT_CHANNELS.enroll),
+    confirm: (args: { code: string }) =>
+      ipcRenderer.invoke(SECOND_FACTOR_ENROLLMENT_CHANNELS.confirm, args),
+    reset: () => ipcRenderer.invoke(SECOND_FACTOR_ENROLLMENT_CHANNELS.reset)
   }
 } satisfies PreloadApi['mobile']

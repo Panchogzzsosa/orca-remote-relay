@@ -27,6 +27,9 @@ import {
 const RELAY_PROVIDER_INSTALL_WAIT_MS = 15_000
 
 export class RuntimeRpcMobilePairing extends RuntimeRpcBotShareOffers {
+  /** Gates every relay access link mint; default deny until startup wires the "Allow remote access" flag. */
+  remoteAccessGate: () => boolean = () => false
+
   protected override ownerPairingAdmin(): PairingAdminRpcContext {
     return createOwnerPairingAdminContext({
       server: this,
@@ -297,7 +300,8 @@ export class RuntimeRpcMobilePairing extends RuntimeRpcBotShareOffers {
         return this.mobileRelayPairingProvider
       },
       bind: (deviceId, binding) => this.setRelayDeviceBinding(deviceId, binding),
-      retain: (deviceId, binding) => this.queueOrRetainRelayDeviceRevoke(deviceId, binding)
+      retain: (deviceId, binding) => this.queueOrRetainRelayDeviceRevoke(deviceId, binding),
+      remoteAccessEnabled: () => this.remoteAccessGate()
     })
   }
 

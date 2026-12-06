@@ -303,6 +303,7 @@ export function buildDefaultSettings(args: {
     mobilePairingConnectionMode: 'automatic',
     mobilePairingCustomAddress: null,
     mobilePairingCustomAddresses: [],
+    remoteAccessEnabled: false,
     machineName: '',
     ...DEFAULT_EXPERIMENTAL_SETTINGS,
     compactWorktreeCards: false,
