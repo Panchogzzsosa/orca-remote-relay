@@ -89,10 +89,15 @@ export class HostSessionRegistry {
     return current
   }
 
+  isLive(relayHostId: string): boolean {
+    const session = this.sessions.get(relayHostId)
+    return session !== undefined && session.socket.readyState === session.socket.OPEN
+  }
+
   // Pairs a client with the live host, or returns false when the host is offline.
   attachClient(relayHostId: string, client: WebSocket): boolean {
     const session = this.sessions.get(relayHostId)
-    if (!session || session.socket.readyState !== session.socket.OPEN) {
+    if (!session || !this.isLive(relayHostId)) {
       return false
     }
     session.clients.add(client)

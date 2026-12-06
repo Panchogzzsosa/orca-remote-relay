@@ -79,9 +79,28 @@ describe('verifyOrcaAccessToken', () => {
     await expectRefused(await sign(signingKey.privateKey, { org: null }))
   })
 
-  it('refuses a token whose prof or org is an empty string', async () => {
+  it('refuses a token whose prof is an empty string', async () => {
     await expectRefused(await sign(signingKey.privateKey, { prof: '' }))
-    await expectRefused(await sign(signingKey.privateKey, { org: '' }))
+  })
+
+  it('accepts an empty org: personal accounts have no organization', async () => {
+    const token = await sign(signingKey.privateKey, { org: '' })
+    await expect(verifyOrcaAccessToken({ token, getKey, issuer, audience })).resolves.toEqual({
+      userId: 'user-123',
+      profileId: 'profile-456',
+      organizationId: ''
+    })
+  })
+
+  it('refuses a non-string org', async () => {
+    const token = await new jose.SignJWT({ prof: 'profile-456', org: 7 })
+      .setProtectedHeader({ alg: 'ES256', kid: 'test-key' })
+      .setIssuer(issuer)
+      .setAudience(audience)
+      .setSubject('user-123')
+      .setExpirationTime('5m')
+      .sign(signingKey.privateKey)
+    await expectRefused(token)
   })
 
   it('refuses a token with the wrong audience', async () => {

@@ -34,8 +34,9 @@ function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
 }
 
-// Fails closed: sub, prof and org must all be non-empty strings. The host challenge
-// transcript binds all three, so a token missing any of them cannot admit a host.
+// Fails closed: sub and prof must be non-empty strings and org must be present as a
+// string. The host challenge transcript binds all three. An empty org is valid:
+// production uses it for personal accounts (relay host-session-registry.ts `org ?? ''`).
 export async function verifyOrcaAccessToken(args: {
   token: string
   getKey: JWTVerifyGetKey
@@ -54,8 +55,9 @@ export async function verifyOrcaAccessToken(args: {
   } catch {
     throw new OrcaIdentityError()
   }
-  if (!nonEmptyString(claims.sub) || !nonEmptyString(claims.prof) || !nonEmptyString(claims.org)) {
+  const { sub, prof, org } = claims
+  if (!nonEmptyString(sub) || !nonEmptyString(prof) || typeof org !== 'string') {
     throw new OrcaIdentityError()
   }
-  return { userId: claims.sub, profileId: claims.prof, organizationId: claims.org }
+  return { userId: sub, profileId: prof, organizationId: org }
 }

@@ -1,7 +1,8 @@
 import { ResolveResponseSchema } from '@orca-cloud/relay-contract/director-messages'
 import { ASSIGNMENT_LIMITS } from '@orca-cloud/relay-contract/assignment-invariants'
 import { describe, expect, it } from 'vitest'
-import { createDirectorRoutes, HOME_RELAY_ASSIGNMENT_EPOCH } from './director.js'
+import { RELAY_HOME_ASSIGNMENT_EPOCH } from './assignment-epoch.js'
+import { createDirectorRoutes } from './director.js'
 
 const ORIGIN = 'https://relay.example.com'
 const NOW = 1_700_000_000_000
@@ -30,7 +31,7 @@ describe('director resolve', () => {
     expect(parsed).toEqual({
       v: 1,
       cellUrl: ORIGIN,
-      assignmentEpoch: HOME_RELAY_ASSIGNMENT_EPOCH,
+      assignmentEpoch: RELAY_HOME_ASSIGNMENT_EPOCH,
       leaseExpiresAt: NOW + ASSIGNMENT_LIMITS.activityLeaseMs
     })
   })

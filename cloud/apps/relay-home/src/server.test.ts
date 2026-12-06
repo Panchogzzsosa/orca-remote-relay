@@ -14,6 +14,7 @@ import { buildHostProofMacInput } from '@orca-cloud/relay-contract/host-proof-tr
 import nacl from 'tweetnacl'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
+import { RELAY_HOME_ASSIGNMENT_EPOCH } from './assignment-epoch.js'
 import type { HomeRelayConfig } from './config.js'
 import { HomeRelayCredentialStore } from './credential-store.js'
 import { HostSessionRegistry } from './host-session.js'
@@ -214,7 +215,7 @@ describe('home relay server', () => {
       type: 'host-hello',
       v: 1,
       relayHostId: keys.relayHostId,
-      assignmentEpoch: 1,
+      assignmentEpoch: RELAY_HOME_ASSIGNMENT_EPOCH,
       hostPublicKeyB64: Buffer.from(keys.publicKey).toString('base64'),
       appVersion: '1.0.0-test',
       ...extra
@@ -341,6 +342,17 @@ describe('home relay server', () => {
         host.socket.send(frame)
         expect((await host.close()).code).toBe(RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL)
       }
+      expect(sessions.size).toBe(0)
+    })
+
+    it('refuses a hello whose assignmentEpoch is not the relay epoch', async () => {
+      const keys = newHostKeys()
+      provisionHost(keys)
+      const host = open('/v1/host/control', { authorization: `Bearer ${GOOD_TOKEN}` })
+      await host.until(() => host.socket.readyState === WebSocket.OPEN, 'open')
+      host.socket.send(hostHello(keys, { assignmentEpoch: RELAY_HOME_ASSIGNMENT_EPOCH + 1 }))
+      expect((await host.close()).code).toBe(RELAY_CLOSE_CODE.WRONG_CELL)
+      expect(host.frames).toEqual([])
       expect(sessions.size).toBe(0)
     })
 
@@ -486,6 +498,33 @@ describe('home relay server', () => {
       const client = await dialClient(keys.relayHostId, resume)
       expect((await client.close()).code).toBe(RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL)
       expect(sessions.clientCount(keys.relayHostId)).toBe(0)
+    })
+
+    it('keeps an invite dialed at an offline host; it works once the host is up', async () => {
+      const keys = newHostKeys()
+      provisionHost(keys)
+      const invite = provisionClient(keys.relayHostId, 'invite')
+      const early = await dialClient(keys.relayHostId, invite)
+      expect((await early.close()).code).toBe(RELAY_CLOSE_CODE.HOST_OFFLINE)
+      const host = await connectHost(keys)
+      await host.frame(1)
+      const later = await dialClient(keys.relayHostId, invite)
+      expect(strip(await later.frame(0), 'relay-hello')).toMatchObject({
+        ok: true,
+        credentialKind: 'invite'
+      })
+      expect(sessions.clientCount(keys.relayHostId)).toBe(1)
+    })
+
+    it('does not consume an invite dialed at another host; it works at its own host', async () => {
+      const wrong = await liveHost()
+      const right = await liveHost()
+      const invite = provisionClient(right.relayHostId, 'invite')
+      const misdialed = await dialClient(wrong.relayHostId, invite)
+      expect((await misdialed.close()).code).toBe(RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL)
+      expect(sessions.clientCount(wrong.relayHostId)).toBe(0)
+      const client = await dialClient(right.relayHostId, invite)
+      expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
     })
 
     it('returns host-offline to a client that dials a host with no session', async () => {

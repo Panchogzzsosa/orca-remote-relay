@@ -93,15 +93,20 @@ export class HomeRelayCredentialStore {
   }
 
   // Atomic: the UPDATE flips consumed only if still unconsumed, so concurrent
-  // presenters cannot both succeed.
-  consumeInvite(args: { presentedHash: string; nowMs: number }): HomeRelayCredentialBinding | null {
+  // presenters cannot both succeed. An invite presented for another host is left
+  // unconsumed, so a misdial does not burn it.
+  consumeInvite(args: {
+    presentedHash: string
+    relayHostId: string
+    nowMs: number
+  }): HomeRelayCredentialBinding | null {
     const result = this.db
       .prepare(
         `UPDATE credentials SET consumed = 1
-         WHERE credential_hash = ? AND kind = 'invite' AND consumed = 0 AND revoked = 0
-           AND expires_at_ms >= ?`
+         WHERE credential_hash = ? AND relay_host_id = ? AND kind = 'invite' AND consumed = 0
+           AND revoked = 0 AND expires_at_ms >= ?`
       )
-      .run(args.presentedHash, args.nowMs)
+      .run(args.presentedHash, args.relayHostId, args.nowMs)
     if (Number(result.changes) !== 1) {
       return null
     }
@@ -113,7 +118,7 @@ export class HomeRelayCredentialStore {
 
   // The owner is required so a caller cannot admit a host without binding it to the
   // verified account (controller ruling R1: credential owner must equal the token sub).
-  hasLiveHostCredential(relayHostId: string, nowMs: number, ownerSub: string): boolean {
+  hasLiveHostCredential(relayHostId: string, ownerSub: string, nowMs: number): boolean {
     const row = this.db
       .prepare(
         `SELECT 1 AS live FROM credentials

@@ -61,15 +61,25 @@ function admit(
   candidate: unknown,
   deps: ClientConnectDeps
 ): void {
-  const auth = RelayAuthSchema.safeParse(candidate)
-  const admission = auth.success ? findCredential(auth.data.credential, deps) : null
-  if (!admission || admission.binding.relayHostId !== relayHostId) {
-    reject(socket, relayHostId, RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL, 'client', deps)
-    return
-  }
   if (socket.readyState !== socket.OPEN) {
     return
   }
+  const auth = RelayAuthSchema.safeParse(candidate)
+  if (!auth.success) {
+    reject(socket, relayHostId, RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL, 'client', deps)
+    return
+  }
+  const outcome = findCredential(auth.data.credential, relayHostId, deps)
+  if (outcome === 'host-offline') {
+    reject(socket, relayHostId, RELAY_CLOSE_CODE.HOST_OFFLINE, 'client', deps)
+    return
+  }
+  if (outcome === null) {
+    reject(socket, relayHostId, RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL, 'client', deps)
+    return
+  }
+  const admission = outcome
+  // findCredential saw the host live and nothing has run since, so this attaches.
   if (!deps.sessions.attachClient(relayHostId, socket)) {
     reject(socket, relayHostId, RELAY_CLOSE_CODE.HOST_OFFLINE, admission.kind, deps)
     return
@@ -94,15 +104,28 @@ function admit(
 }
 
 // Resume first: it is a read. Only a bearer that is not a live resume credential is
-// tried as an invite, which consumes it.
-function findCredential(bearer: string, deps: ClientConnectDeps): Admission | null {
+// tried as an invite, and only after the dialed host is live; consumeInvite then
+// consumes it only if it is bound to that host. So an offline or misdialed host never
+// burns an invite. The one remaining window, a crash right after the consume, is
+// accepted for v1 (controller ruling C2).
+function findCredential(
+  bearer: string,
+  relayHostId: string,
+  deps: ClientConnectDeps
+): Admission | 'host-offline' | null {
   const presentedHash = hashBearer(bearer)
   const nowMs = deps.now()
   const resume = deps.store.admitResume({ presentedHash, nowMs })
   if (resume) {
-    return { kind: 'resume', binding: resume }
+    if (resume.relayHostId !== relayHostId) {
+      return null
+    }
+    return deps.sessions.isLive(relayHostId) ? { kind: 'resume', binding: resume } : 'host-offline'
   }
-  const invite = deps.store.consumeInvite({ presentedHash, nowMs })
+  if (!deps.sessions.isLive(relayHostId)) {
+    return 'host-offline'
+  }
+  const invite = deps.store.consumeInvite({ presentedHash, relayHostId, nowMs })
   return invite ? { kind: 'invite', binding: invite } : null
 }
 

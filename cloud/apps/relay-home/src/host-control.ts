@@ -8,6 +8,7 @@ import {
 } from '@orca-cloud/relay-contract/control-messages'
 import { RELAY_PROTOCOL_LIMITS } from '@orca-cloud/relay-contract/protocol-limits'
 import type WebSocket from 'ws'
+import { RELAY_HOME_ASSIGNMENT_EPOCH } from './assignment-epoch.js'
 import {
   awaitNextFrame,
   closeControlSocket,
@@ -54,12 +55,18 @@ export function runHostControl(
         return
       }
       const { relayHostId } = hello.data
+      // One cell, one epoch: a hello for any other assignment is for another relay.
+      if (hello.data.assignmentEpoch !== RELAY_HOME_ASSIGNMENT_EPOCH) {
+        deps.log(`relay-home: host-refused relayHostId=${relayHostId} kind=host`)
+        closeControlSocket(socket, RELAY_CLOSE_CODE.WRONG_CELL, 'wrong assignment epoch')
+        return
+      }
       const hostPublicKey = decodeCanonicalBase64(hello.data.hostPublicKeyB64, 32)
       if (!hostPublicKey || relayHostIdForKey(hostPublicKey) !== relayHostId) {
         refuse(relayHostId, 'host key binding mismatch')
         return
       }
-      if (!deps.store.hasLiveHostCredential(relayHostId, deps.now(), identity.userId)) {
+      if (!deps.store.hasLiveHostCredential(relayHostId, identity.userId, deps.now())) {
         refuse(relayHostId, 'host not provisioned')
         return
       }
@@ -110,7 +117,7 @@ function activate(
     return
   }
   // A revoke or expiry between hello and proof refuses the host.
-  if (!deps.store.hasLiveHostCredential(relayHostId, deps.now(), identity.userId)) {
+  if (!deps.store.hasLiveHostCredential(relayHostId, identity.userId, deps.now())) {
     deps.log(`relay-home: host-refused relayHostId=${relayHostId} kind=host`)
     closeControlSocket(socket, RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL, 'host not provisioned')
     return
