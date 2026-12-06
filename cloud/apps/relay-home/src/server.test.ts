@@ -4,6 +4,7 @@ import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { RELAY_ADMISSION_BUDGETS } from '@orca-cloud/relay-contract/admission-budgets'
 import { RELAY_CLOSE_CODE } from '@orca-cloud/relay-contract/close-codes'
 import {
   HostChallengeSchema,
@@ -744,6 +745,57 @@ describe('home relay server', () => {
     }
     for (const claim of Object.values(IDENTITY)) {
       expect(text).not.toContain(claim)
+    }
+  })
+})
+
+describe('home relay ingress limit', () => {
+  it('refuses the 31st upgrade from one IP in a minute with 429, before identity verification', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'relay-home-ingress-'))
+    const store = new HomeRelayCredentialStore(join(dir, 'relay.sqlite'))
+    let verifyCalls = 0
+    const server = createHomeRelayServer({
+      config: {
+        port: 0,
+        publicOrigin: ORIGIN,
+        dataFile: join(dir, 'relay.sqlite'),
+        orcaIssuer: 'https://orca.example.com',
+        orcaJwksUrl: 'https://orca.example.com/.well-known/jwks.json',
+        orcaAudience: 'orca-home-relay'
+      },
+      store,
+      verifyIdentity: async () => {
+        verifyCalls += 1
+        throw new OrcaIdentityError()
+      },
+      log: () => {}
+    })
+    await server.listen()
+    const dial = async (): Promise<number | null> => {
+      const peer = new Peer(
+        new WebSocket(`ws://127.0.0.1:${server.port()}/v1/host/control`, {
+          headers: { authorization: 'Bearer not-a-real-token' }
+        })
+      )
+      await peer.close()
+      return peer.upgradeStatus
+    }
+    try {
+      const limit = RELAY_ADMISSION_BUDGETS.maxPreAuthAttemptsPerSourcePerMinute
+      for (let i = 0; i < limit; i++) {
+        expect(await dial()).toBe(401)
+      }
+      expect(verifyCalls).toBe(limit)
+      expect(await dial()).toBe(429)
+      expect(verifyCalls).toBe(limit)
+      // A client upgrade from the same IP is refused too, before any socket exists.
+      const client = new Peer(new WebSocket(`ws://127.0.0.1:${server.port()}/v1/connect/abc`))
+      await client.close()
+      expect(client.upgradeStatus).toBe(429)
+    } finally {
+      await server.close()
+      store.close()
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })

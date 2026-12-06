@@ -2,6 +2,7 @@ import type { IncomingMessage, Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { createAdaptorServer } from '@hono/node-server'
+import { RELAY_ADMISSION_BUDGETS } from '@orca-cloud/relay-contract/admission-budgets'
 import { decodeRelayPhoneAuthHeader } from '@orca-cloud/relay-contract/control-messages'
 import { RELAY_PROTOCOL_LIMITS } from '@orca-cloud/relay-contract/protocol-limits'
 import { RelayHostIdSchema } from '@orca-cloud/relay-contract'
@@ -12,6 +13,7 @@ import type { HomeRelayConfig } from './config.js'
 import type { HomeRelayCredentialStore } from './credential-store.js'
 import { createDirectorRoutes } from './director.js'
 import { runHostControl } from './host-control.js'
+import { createIpLimiter } from './ingress-limits.js'
 import { HostSessionRegistry } from './host-session.js'
 import type { OrcaIdentity } from './orca-identity.js'
 import { createProvisioningRoutes } from './provisioning.js'
@@ -38,6 +40,10 @@ export function createHomeRelayServer(args: {
   now?: () => number
 }): HomeRelayServer {
   const now = args.now ?? Date.now
+  // Unauthenticated upgrade attempts per IP, checked before any identity work.
+  const ingress = createIpLimiter({
+    maxPerMinute: RELAY_ADMISSION_BUDGETS.maxPreAuthAttemptsPerSourcePerMinute
+  })
   const sessions = args.sessions ?? new HostSessionRegistry()
   const app = new Hono()
   app.get('/healthz', (context) => context.text('ok'))
@@ -67,6 +73,13 @@ export function createHomeRelayServer(args: {
   }
 
   server.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+    // First, so a flood cannot force JWKS fetches or store reads. An unknown peer
+    // address is refused. Behind a proxy every client shares its address.
+    const ip = request.socket.remoteAddress
+    if (ip === undefined || !ingress.allow(ip, now())) {
+      rejectUpgrade(socket, 429, 'Too Many Requests')
+      return
+    }
     const url = new URL(request.url ?? '/', 'http://relay.invalid')
     if (url.search) {
       rejectUpgrade(socket, 400, 'Bad Request')
