@@ -292,12 +292,17 @@ describe('the websocket path for a relay-paired device', () => {
     const socketOf = (
       row: DeviceEntry & { token?: string },
       over: 'relay' | 'direct',
-      framing: 'v2' | 'legacy'
+      framing: 'v2' | 'legacy',
+      teammateView?: { accountId: string; botId?: string }
     ) =>
       // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the handler reads only these fields of a signed-in socket.
       ({
         connectionId: `socket-${row.deviceId}`,
-        device: { ...devicePrincipalOf(row), deviceToken: row.token },
+        device: {
+          ...devicePrincipalOf(row),
+          deviceToken: row.token,
+          ...(teammateView ? { teammateView } : {})
+        },
         transcriptHashB64: framing === 'v2' ? 'transcript' : null,
         clientCapabilities: [],
         transport:
@@ -314,7 +319,11 @@ describe('the websocket path for a relay-paired device', () => {
     const call = async (
       row: DeviceEntry,
       method: string,
-      socket: { over: 'relay' | 'direct'; framing: 'v2' | 'legacy' },
+      socket: {
+        over: 'relay' | 'direct'
+        framing: 'v2' | 'legacy'
+        teammateView?: { accountId: string; botId?: string }
+      },
       extra: { executionHost?: string; params?: unknown } = {}
     ) => {
       const replies: { ok: boolean; result?: unknown; error?: { code: string } }[] = []
@@ -325,7 +334,7 @@ describe('the websocket path for a relay-paired device', () => {
         undefined,
         undefined,
         null,
-        socketOf(row, socket.over, socket.framing)
+        socketOf(row, socket.over, socket.framing, socket.teammateView)
       )
       return replies.at(-1)
     }
@@ -432,6 +441,57 @@ describe('the websocket path for a relay-paired device', () => {
       ok: true
     })
     expect(ran).toHaveBeenCalledExactlyOnceWith('peer-view-device')
+  })
+
+  describe('a teammate view on a relay-paired socket', () => {
+    const VIEW = { accountId: 'teammate', botId: 'bot-1' }
+
+    // The route re-addresses the call to a peer view device, as a real teammate view does.
+    function routeToPeerView() {
+      vi.mocked(routeOwnerDeviceViewRequest).mockImplementation((request) => ({
+        kind: 'view',
+        request,
+        deviceId: 'peer-view-device',
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: a plain paired scope keeps teammate admission out of this gate test.
+        callerScope: { kind: 'runtime-paired', grants: [] } as never,
+        view: 'person:teammate'
+      }))
+    }
+
+    afterEach(() => {
+      vi.mocked(routeOwnerDeviceViewRequest).mockReset()
+    })
+
+    it('refuses status.get before and after verification, and secondFactor.verify', async () => {
+      routeToPeerView()
+      const { registry, call } = desktop()
+      const laptop = registry.addDevice('Laptop', 'runtime')
+      const viewing = { over: 'relay', framing: 'v2', teammateView: VIEW } as const
+      const refused = {
+        ok: false,
+        error: {
+          code: 'forbidden',
+          message: "A device paired over Relay can't open a teammate's view"
+        }
+      }
+      expect(await call(laptop, 'status.get', viewing)).toMatchObject(refused)
+      expect(
+        await call(laptop, 'secondFactor.verify', viewing, { params: { code: '000000' } })
+      ).toMatchObject(refused)
+      await verifyThroughSlot(laptop.deviceId)
+      expect(await call(laptop, 'status.get', viewing)).toMatchObject(refused)
+      expect(await call(laptop, 'terminal.create', viewing)).toMatchObject(refused)
+    })
+
+    it('leaves a direct-paired socket with a teammate view to the view route', async () => {
+      routeToPeerView()
+      const { registry, ran, call } = desktop()
+      const laptop = registry.addDevice('Laptop', 'runtime')
+      expect(
+        await call(laptop, 'terminal.create', { over: 'direct', framing: 'v2', teammateView: VIEW })
+      ).toMatchObject({ ok: true })
+      expect(ran).toHaveBeenCalledExactlyOnceWith('peer-view-device')
+    })
   })
 })
 

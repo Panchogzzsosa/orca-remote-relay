@@ -155,8 +155,17 @@ export function refuseRelayPairedCall(
 /** The websocket entry's check, on the call as admitted, before any routing or forwarding. */
 export function refuseRelaySocketCall(
   device: Pick<DeviceEntry, 'deviceId' | 'scope' | 'relayBinding'>,
-  socket: Pick<AuthenticatedMobileSocket, 'transport' | 'transcriptHashB64'> | undefined,
+  socket:
+    | (Pick<AuthenticatedMobileSocket, 'transport' | 'transcriptHashB64'> & {
+        device?: { teammateView?: unknown }
+      })
+    | undefined,
   request: { method: string; executionHost?: unknown; params?: unknown }
 ): [code: string, message: string] | null {
-  return refuseRelayPairedCall(relayStampOf(device, socket), request)
+  const stamp = relayStampOf(device, socket)
+  // Why: a view re-addresses calls to a peer device, bypassing this device's own verification (R11-13).
+  if (stamp.relayPaired === true && socket?.device?.teammateView !== undefined) {
+    return ['forbidden', "A device paired over Relay can't open a teammate's view"]
+  }
+  return refuseRelayPairedCall(stamp, request)
 }
