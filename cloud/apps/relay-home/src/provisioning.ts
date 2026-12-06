@@ -37,15 +37,24 @@ const ProvisionRequestSchema = z.union([
   })
 ])
 
+// Host-level: every credential of the host is revoked (R5d-3).
+const RevokeRequestSchema = z.object({ relayHostId: RelayHostIdSchema })
+
+// The refusal for a host the caller does not own, the same body for provision and revoke.
+const NOT_OWNER_STATUS = 409
+const NOT_OWNER_BODY = { error: 'relay_host_owned_by_another_account' } as const
+
 type Env = { Variables: { identity: OrcaIdentity } }
 
 // POST /v1/provision: the Mac installs its host credential and mints client
 // invites. Only hashes cross the wire; the owner is the verified Orca token's sub.
+// POST /v1/revoke: the owner revokes a host; closeHost ends its live sockets.
 export function createProvisioningRoutes(args: {
   store: HomeRelayCredentialStore
   verifyIdentity: (token: string) => Promise<OrcaIdentity>
   now: () => number
   log: (line: string) => void
+  closeHost: (relayHostId: string) => void
 }): Hono<Env> {
   const app = new Hono<Env>()
   // Authenticate before reading any body. Every refusal is a bare 401; the bearer and
@@ -93,7 +102,7 @@ export function createProvisioningRoutes(args: {
       })
     } catch (error) {
       if (error instanceof Error && error.message === RELAY_HOST_OWNER_CONFLICT_MESSAGE) {
-        return context.json({ error: 'relay_host_owned_by_another_account' }, 409)
+        return context.json(NOT_OWNER_BODY, NOT_OWNER_STATUS)
       }
       // Fixed message; the error may carry the hash in a constraint message, so it is
       // neither returned nor logged.
@@ -101,6 +110,27 @@ export function createProvisioningRoutes(args: {
     }
     args.log(`relay-home: provisioned relayHostId=${relayHostId} kind=${kind}`)
     return context.json({ credentialVersion }, 201)
+  })
+  // Same identity check as provision: the owner is the verified sub, never the body. A
+  // host with no credentials is refused like a foreign one, so the route says no more
+  // than provision does.
+  app.post('/v1/revoke', requireIdentity, limit, async (context) => {
+    const body = RevokeRequestSchema.safeParse(await context.req.json().catch(() => null))
+    if (!body.success) {
+      return context.json({ error: 'invalid_request' }, 400)
+    }
+    const { relayHostId } = body.data
+    try {
+      if (!args.store.ownsHost(relayHostId, context.get('identity').userId)) {
+        return context.json(NOT_OWNER_BODY, NOT_OWNER_STATUS)
+      }
+      args.store.revoke(relayHostId)
+    } catch {
+      return context.json({ error: 'internal_error' }, 500)
+    }
+    args.closeHost(relayHostId)
+    args.log(`relay-home: revoked relayHostId=${relayHostId} kind=host`)
+    return context.json({ revoked: true }, 200)
   })
   return app
 }

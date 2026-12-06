@@ -25,6 +25,7 @@ import {
   createForwardLink,
   forwardFrame,
   type ForwardPeer,
+  type ProcessQueuedByteBudget,
   type ForwardSource
 } from './frame-forwarder.js'
 import type { HostDataLegRegistry } from './host-data-leg.js'
@@ -34,6 +35,8 @@ export type ClientConnectDeps = {
   store: HomeRelayCredentialStore
   sessions: HostSessionRegistry
   dataLegs: HostDataLegRegistry
+  // Shared by every splice in the process (R5d-4).
+  processBudget: ProcessQueuedByteBudget
   now: () => number
   log: (line: string) => void
 }
@@ -100,14 +103,24 @@ function admit(
     reject(socket, relayHostId, RELAY_CLOSE_CODE.HOST_OFFLINE, 'client', deps)
     return
   }
+  if (outcome === 'limit-exceeded') {
+    reject(socket, relayHostId, RELAY_CLOSE_CODE.LIMIT_EXCEEDED, 'client', deps)
+    return
+  }
   if (outcome === null) {
     reject(socket, relayHostId, RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL, 'client', deps)
     return
   }
   const admission = outcome
-  // findCredential saw the host live and nothing has run since, so this attaches.
-  if (!deps.sessions.attachClient(relayHostId, socket)) {
-    reject(socket, relayHostId, RELAY_CLOSE_CODE.HOST_OFFLINE, admission.kind, deps)
+  // findCredential saw the host live with a free slot and nothing has run since, so this
+  // admits.
+  const admitted = deps.sessions.admitClient(relayHostId, socket)
+  if (admitted !== 'admitted') {
+    const code =
+      admitted === 'limit-exceeded'
+        ? RELAY_CLOSE_CODE.LIMIT_EXCEEDED
+        : RELAY_CLOSE_CODE.HOST_OFFLINE
+    reject(socket, relayHostId, code, admission.kind, deps)
     return
   }
   const session = deps.sessions.get(relayHostId)!
@@ -130,12 +143,14 @@ function admit(
       // C3: the ok hello goes out only now, once the host data leg is attached, and
       // before any spliced frame can reach the client.
       sendTypedFrame(socket, 'relay-hello', hello)
-      const splice = spliceLegs(socket, dataLeg, () =>
+      const splice = spliceLegs(socket, dataLeg, deps.processBudget, () =>
         deps.log(
           `relay-home: splice-limit-exceeded relayHostId=${relayHostId} kind=${admission.kind}`
         )
       )
       gate.attached(splice.fromClient)
+      // From here the client lives as long as its splice, not its control (R5d-2).
+      deps.sessions.markSpliced(relayHostId, socket)
       deps.log(`relay-home: client-attached relayHostId=${relayHostId} kind=${admission.kind}`)
     },
     onExpire: () =>
@@ -233,12 +248,13 @@ function startsWithPrefix(raw: RawData, prefix: Buffer): boolean {
 function spliceLegs(
   client: WebSocket,
   dataLeg: WebSocket,
+  budget: ProcessQueuedByteBudget,
   onLimitExceeded: () => void
 ): { fromClient: (raw: RawData, isBinary: boolean) => void } {
   const clientEnd = forwardEnd(client)
   const dataLegEnd = forwardEnd(dataLeg)
-  const toHost = createForwardLink({ onLimitExceeded })
-  const toClient = createForwardLink({ onLimitExceeded })
+  const toHost = createForwardLink({ budget, onLimitExceeded })
+  const toClient = createForwardLink({ budget, onLimitExceeded })
   let leadingHostFrame = true
   const fromDataLeg = (raw: RawData, isBinary: boolean): void => {
     if (leadingHostFrame) {
@@ -312,12 +328,15 @@ function closeForwardEnd(socket: WebSocket, code: number, reason: string): void 
 //    state, so an unknown bearer learns nothing about presence. A matching invite at
 //    an offline host is 4404 and stays unconsumed. Only at a live host is it consumed,
 //    and only if its owner is the live host's owner.
+// 3. The per-host limit (R5d-1) is checked only once the credential is proven for this
+//    host and owner, so a stranger learns nothing, and before an invite is consumed, so a
+//    refused invite stays usable (production fails the reservation instead).
 // The remaining window, a crash right after the consume, is accepted for v1.
 function findCredential(
   bearer: string,
   relayHostId: string,
   deps: ClientConnectDeps
-): Admission | 'host-offline' | null {
+): Admission | 'host-offline' | 'limit-exceeded' | null {
   const presentedHash = hashBearer(bearer)
   const nowMs = deps.now()
   const resume = deps.store.admitResume({ presentedHash, nowMs })
@@ -329,14 +348,26 @@ function findCredential(
     if (owner === null) {
       return 'host-offline'
     }
-    return resume.ownerSub === owner ? { kind: 'resume', binding: resume } : null
+    if (resume.ownerSub !== owner) {
+      return null
+    }
+    return deps.sessions.hasClientSlot(relayHostId)
+      ? { kind: 'resume', binding: resume }
+      : 'limit-exceeded'
   }
-  if (!deps.store.findLiveInvite(presentedHash, relayHostId, nowMs)) {
+  const liveInvite = deps.store.findLiveInvite(presentedHash, relayHostId, nowMs)
+  if (!liveInvite) {
     return null
   }
   const owner = liveHostOwner(relayHostId, deps)
   if (owner === null) {
     return 'host-offline'
+  }
+  if (liveInvite.ownerSub !== owner) {
+    return null
+  }
+  if (!deps.sessions.hasClientSlot(relayHostId)) {
+    return 'limit-exceeded'
   }
   const invite = deps.store.consumeInvite({ presentedHash, relayHostId, ownerSub: owner, nowMs })
   return invite ? { kind: 'invite', binding: invite } : null
@@ -351,7 +382,10 @@ function liveHostOwner(relayHostId: string, deps: ClientConnectDeps): string | n
 function reject(
   socket: WebSocket,
   relayHostId: string,
-  code: typeof RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL | typeof RELAY_CLOSE_CODE.HOST_OFFLINE,
+  code:
+    | typeof RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL
+    | typeof RELAY_CLOSE_CODE.HOST_OFFLINE
+    | typeof RELAY_CLOSE_CODE.LIMIT_EXCEEDED,
   kind: string,
   deps: ClientConnectDeps,
   closeReason?: string
@@ -361,7 +395,9 @@ function reject(
       ? 'client-attach-timeout'
       : code === RELAY_CLOSE_CODE.HOST_OFFLINE
         ? 'client-host-offline'
-        : 'client-refused'
+        : code === RELAY_CLOSE_CODE.LIMIT_EXCEEDED
+          ? 'client-limit-exceeded'
+          : 'client-refused'
   deps.log(`relay-home: ${event} relayHostId=${relayHostId} kind=${kind}`)
   if (socket.readyState !== socket.OPEN) {
     return
@@ -372,6 +408,10 @@ function reject(
     socket,
     code,
     closeReason ??
-      (code === RELAY_CLOSE_CODE.HOST_OFFLINE ? 'host offline' : 'relay connection rejected')
+      (code === RELAY_CLOSE_CODE.HOST_OFFLINE
+        ? 'host offline'
+        : code === RELAY_CLOSE_CODE.LIMIT_EXCEEDED
+          ? 'host connection limit'
+          : 'relay connection rejected')
   )
 }

@@ -32,6 +32,7 @@ import WebSocket from 'ws'
 import { RELAY_HOME_ASSIGNMENT_EPOCH } from './assignment-epoch.js'
 import type { HomeRelayConfig } from './config.js'
 import { HomeRelayCredentialStore } from './credential-store.js'
+import { ProcessQueuedByteBudget } from './frame-forwarder.js'
 import { HostSessionRegistry } from './host-session.js'
 import { DATA_LEG_MAX_PER_MINUTE } from './ingress-limits.js'
 import { OrcaIdentityError, type OrcaIdentity } from './orca-identity.js'
@@ -43,6 +44,13 @@ const IDENTITY: OrcaIdentity = {
   userId: 'user-1',
   profileId: 'profile-1',
   organizationId: 'org-1'
+}
+// A verified account that owns no host in these tests.
+const OTHER_TOKEN = 'other-account-token'
+const OTHER_IDENTITY: OrcaIdentity = {
+  userId: 'user-2',
+  profileId: 'profile-2',
+  organizationId: 'org-2'
 }
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -235,6 +243,10 @@ describe('home relay server', () => {
     peers = []
     clockOffsetMs = 0
     attachTimers = []
+    await startServer()
+  })
+
+  async function startServer(extra: { processBudget?: ProcessQueuedByteBudget } = {}) {
     const config: HomeRelayConfig = {
       port: 0,
       publicOrigin: ORIGIN,
@@ -248,8 +260,9 @@ describe('home relay server', () => {
       store,
       sessions,
       verifyIdentity: async (token) => {
-        if (token !== GOOD_TOKEN) throw new OrcaIdentityError()
-        return IDENTITY
+        if (token === GOOD_TOKEN) return IDENTITY
+        if (token === OTHER_TOKEN) return OTHER_IDENTITY
+        throw new OrcaIdentityError()
       },
       log: (line) => logs.push(line),
       now: () => Date.now() + clockOffsetMs,
@@ -259,10 +272,11 @@ describe('home relay server', () => {
         return () => {
           timer.cancelled = true
         }
-      }
+      },
+      ...extra
     })
     await server.listen()
-  })
+  }
 
   afterEach(async () => {
     for (const peer of peers) peer.socket.terminate()
@@ -435,6 +449,17 @@ describe('home relay server', () => {
 
   async function settle(ms = 50): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, ms))
+  }
+
+  function revoke(token: string | null, body: unknown): Promise<Response> {
+    return fetch(`http://${base()}/v1/revoke`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(token === null ? {} : { authorization: `Bearer ${token}` })
+      },
+      body: JSON.stringify(body)
+    })
   }
 
   it('answers GET /healthz with 200', async () => {
@@ -1328,6 +1353,222 @@ describe('home relay server', () => {
           laterCase.leg.socket.send(prefixed.toString())
           await laterCase.client.until(() => laterCase.client.raw.length > 2, 'later')
           expect(laterCase.client.raw.slice(1)).toEqual(['first', prefixed.toString()])
+        })
+      })
+
+      describe('session lifecycle (Task 5d)', () => {
+        const LIMIT = RELAY_PROTOCOL_LIMITS.maxConnectionsPerHost
+
+        // A client on this host, admitted with this bearer; attached when attach is true.
+        async function addClient(
+          keys: HostKeys,
+          host: Peer,
+          bearer: string,
+          attach: boolean
+        ): Promise<{ client: Peer; leg: Peer | null }> {
+          const nth = connOpens(host).length
+          const client = await dialClient(keys.relayHostId, bearer)
+          await connOpen(host, nth)
+          if (!attach) {
+            return { client, leg: null }
+          }
+          const leg = await attachFor(host, keys.relayHostId, nth)
+          expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
+          return { client, leg }
+        }
+
+        // Proves the splice still carries frames both ways.
+        async function expectFlowing(client: Peer, leg: Peer, marker: string): Promise<void> {
+          client.socket.send(`to-host-${marker}`)
+          leg.socket.send(`to-client-${marker}`)
+          await leg.until(() => leg.raw.includes(`to-host-${marker}`), 'frame at the leg')
+          await client.until(() => client.raw.includes(`to-client-${marker}`), 'frame at client')
+          expect(client.closed).toBeNull()
+          expect(leg.closed).toBeNull()
+        }
+
+        async function refusedWithLimit(keys: HostKeys, bearer: string): Promise<void> {
+          const refused = await dialClient(keys.relayHostId, bearer)
+          expect(strip(await refused.frame(0), 'relay-hello')).toEqual({
+            ok: false,
+            code: RELAY_CLOSE_CODE.LIMIT_EXCEEDED
+          })
+          expect((await refused.close()).code).toBe(RELAY_CLOSE_CODE.LIMIT_EXCEEDED)
+        }
+
+        it('keeps a spliced client across a control replacement (R5d-2)', async () => {
+          const { keys, host, client } = await admitted()
+          const leg = await attachFor(host, keys.relayHostId)
+          expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
+          const successor = await connectHost(keys)
+          await successor.frame(1)
+          expect((await host.close()).code).toBe(RELAY_CLOSE_CODE.PEER_DROPPED)
+          await settle()
+          await expectFlowing(client, leg, 'after-replace')
+        })
+
+        it('keeps a spliced client across a control close and the host reconnect (R5d-2)', async () => {
+          const { keys, host, client } = await admitted()
+          const leg = await attachFor(host, keys.relayHostId)
+          expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
+          host.socket.close()
+          await host.close()
+          await settle()
+          expect(sessions.size).toBe(0)
+          await expectFlowing(client, leg, 'host-gone')
+          const successor = await connectHost(keys)
+          await successor.frame(1)
+          await expectFlowing(client, leg, 'host-back')
+        })
+
+        it('still closes a pending client on a control replacement, next to a spliced one (R5b-2)', async () => {
+          const { keys, host, client } = await admitted()
+          const leg = await attachFor(host, keys.relayHostId)
+          expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
+          const pending = await addClient(
+            keys,
+            host,
+            provisionClient(keys.relayHostId, 'resume'),
+            false
+          )
+          const successor = await connectHost(keys)
+          await successor.frame(1)
+          expect((await pending.client.close()).code).toBe(RELAY_CLOSE_CODE.PEER_DROPPED)
+          await expectFlowing(client, leg, 'beside-pending')
+        })
+
+        it('refuses the ninth client of a host with 4429, spliced or pending; a freed slot is reused (R5d-1)', async () => {
+          const keys = await liveHost()
+          const host = hostPeers.get(keys.relayHostId)!
+          const resume = provisionClient(keys.relayHostId, 'resume')
+          const admittedClients: { client: Peer; leg: Peer | null }[] = []
+          for (let index = 0; index < LIMIT; index += 1) {
+            admittedClients.push(await addClient(keys, host, resume, index % 2 === 0))
+          }
+          // An invite over the limit is refused and stays unconsumed.
+          const invite = provisionClient(keys.relayHostId, 'invite')
+          await refusedWithLimit(keys, invite)
+          expect(inviteConsumed(invite)).toBe(false)
+          expect(connOpens(host)).toHaveLength(LIMIT)
+          // Tearing one splice down frees its slot.
+          admittedClients[0]!.leg!.socket.close()
+          await admittedClients[0]!.client.close()
+          await settle()
+          const next = await addClient(keys, host, invite, true)
+          expect(next.client.closed).toBeNull()
+          await refusedWithLimit(keys, resume)
+        })
+
+        it('keeps the per-host count across a control replacement (R5d-1)', async () => {
+          const keys = await liveHost()
+          const host = hostPeers.get(keys.relayHostId)!
+          const resume = provisionClient(keys.relayHostId, 'resume')
+          for (let index = 0; index < LIMIT; index += 1) {
+            await addClient(keys, host, resume, true)
+          }
+          const successor = await connectHost(keys)
+          await successor.frame(1)
+          await settle()
+          await refusedWithLimit(keys, resume)
+          expect(connOpens(successor)).toHaveLength(0)
+        })
+
+        it('revokes for the owner: host and every client close with 4401, rows refuse (R5d-3)', async () => {
+          const { keys, host, client } = await admitted()
+          const leg = await attachFor(host, keys.relayHostId)
+          expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
+          const resume = provisionClient(keys.relayHostId, 'resume')
+          const pending = await addClient(keys, host, resume, false)
+          const response = await revoke(GOOD_TOKEN, { relayHostId: keys.relayHostId })
+          expect(response.status).toBe(200)
+          expect(await response.json()).toEqual({ revoked: true })
+          expect((await host.close()).code).toBe(RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL)
+          expect((await client.close()).code).toBe(RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL)
+          expect((await pending.client.close()).code).toBe(RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL)
+          await leg.close()
+          expect(store.hasLiveHostCredential(keys.relayHostId, IDENTITY.userId, Date.now())).toBe(
+            false
+          )
+          expect(store.admitResume({ presentedHash: hashBearer(resume), nowMs: Date.now() })).toBeNull()
+          expect(sessions.get(keys.relayHostId)).toBeUndefined()
+          // The host cannot come back.
+          const again = open('/v1/host/control', { authorization: `Bearer ${GOOD_TOKEN}` })
+          await again.until(() => again.socket.readyState === WebSocket.OPEN, 'open')
+          again.socket.send(hostHello(keys))
+          expect((await again.close()).code).toBe(RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL)
+          expect(logs.some((line) => line.includes(`revoked relayHostId=${keys.relayHostId}`))).toBe(
+            true
+          )
+          for (const line of logs) {
+            expect(line).not.toContain(IDENTITY.userId)
+            expect(line).not.toContain(GOOD_TOKEN)
+            expect(line).not.toContain(resume)
+          }
+        })
+
+        it('refuses a revoke from a non-owner, for an unknown host, or without a token; nothing changes (R5d-3)', async () => {
+          const { keys, host, client } = await admitted()
+          const leg = await attachFor(host, keys.relayHostId)
+          expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
+          const resume = provisionClient(keys.relayHostId, 'resume')
+          // The provisioning refusal for a host owned by another account.
+          const provisionRefusal = await fetch(`http://${base()}/v1/provision`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${OTHER_TOKEN}`, 'content-type': 'application/json' },
+            body: JSON.stringify({
+              relayHostId: keys.relayHostId,
+              kind: 'host',
+              credentialHash: hashBearer(newBearer()),
+              expiresAtMs: Date.now() + DAY_MS
+            })
+          })
+          const refusalBody = await provisionRefusal.json()
+          const foreign = await revoke(OTHER_TOKEN, { relayHostId: keys.relayHostId })
+          expect(foreign.status).toBe(provisionRefusal.status)
+          expect(await foreign.json()).toEqual(refusalBody)
+          const unknown = await revoke(GOOD_TOKEN, { relayHostId: newHostKeys().relayHostId })
+          expect(unknown.status).toBe(provisionRefusal.status)
+          expect(await unknown.json()).toEqual(refusalBody)
+          expect((await revoke(null, { relayHostId: keys.relayHostId })).status).toBe(401)
+          expect((await revoke('forged', { relayHostId: keys.relayHostId })).status).toBe(401)
+          expect((await revoke(GOOD_TOKEN, { relayHostId: 'not a host id' })).status).toBe(400)
+          await settle()
+          expect(host.closed).toBeNull()
+          expect(store.hasLiveHostCredential(keys.relayHostId, IDENTITY.userId, Date.now())).toBe(
+            true
+          )
+          expect(
+            store.admitResume({ presentedHash: hashBearer(resume), nowMs: Date.now() })
+          ).not.toBeNull()
+          await expectFlowing(client, leg, 'after-refused-revoke')
+          for (const line of logs) {
+            expect(line).not.toContain(OTHER_IDENTITY.userId)
+            expect(line).not.toContain(OTHER_TOKEN)
+          }
+        })
+
+        it('closes only the splice whose frame would pass the process byte cap, with 4429 (R5d-4)', async () => {
+          await server.close()
+          const budget = new ProcessQueuedByteBudget(64 * 1024)
+          await startServer({ processBudget: budget })
+          const over = await admitted()
+          const overLeg = await attachFor(over.host, over.keys.relayHostId)
+          expect(strip(await over.client.frame(0), 'relay-hello').ok).toBe(true)
+          const other = await admitted()
+          const otherLeg = await attachFor(other.host, other.keys.relayHostId)
+          expect(strip(await other.client.frame(0), 'relay-hello').ok).toBe(true)
+          // Under the splice cap, over the process cap once the overhead is charged.
+          over.client.socket.send(Buffer.alloc(64 * 1024 - 63), { binary: true })
+          expect((await over.client.close()).code).toBe(RELAY_CLOSE_CODE.LIMIT_EXCEEDED)
+          expect((await overLeg.close()).code).toBe(RELAY_CLOSE_CODE.LIMIT_EXCEEDED)
+          expect(overLeg.received).toEqual([])
+          for (let index = 0; index < 20; index += 1) {
+            other.client.socket.send(Buffer.alloc(100), { binary: true })
+          }
+          await otherLeg.until(() => otherLeg.received.length === 20, 'small frames')
+          await expectFlowing(other.client, otherLeg, 'beside-cap')
+          await settle()
+          expect(budget.current()).toBe(0)
         })
       })
     })

@@ -27,6 +27,32 @@ function startWedgeTimer(fire: () => void, ms: number): () => void {
   return () => clearTimeout(timer)
 }
 
+// Bytes queued in every splice of this process (R5d-4), as production's
+// splice-forwarder.ts:9-25. The limit is a test seam; it defaults to maxProcessQueuedBytes.
+export class ProcessQueuedByteBudget {
+  private queued = 0
+
+  constructor(
+    private readonly limitBytes: number = RELAY_ADMISSION_BUDGETS.maxProcessQueuedBytes
+  ) {}
+
+  reserve(bytes: number): boolean {
+    if (this.queued + bytes > this.limitBytes) {
+      return false
+    }
+    this.queued += bytes
+    return true
+  }
+
+  release(bytes: number): void {
+    this.queued = Math.max(0, this.queued - bytes)
+  }
+
+  current(): number {
+    return this.queued
+  }
+}
+
 // One direction of a splice: frames from one source to one peer.
 export type ForwardLink = {
   // Frames handed to peer.send whose callback has not run yet (R5c-1).
@@ -34,15 +60,21 @@ export type ForwardLink = {
   paused: boolean
   closed: boolean
   cancelWedge: (() => void) | null
+  // Shared by every link in the process.
+  readonly budget: ProcessQueuedByteBudget
   readonly onLimitExceeded: () => void
 }
 
-export function createForwardLink(options: { onLimitExceeded?: () => void } = {}): ForwardLink {
+export function createForwardLink(options: {
+  budget: ProcessQueuedByteBudget
+  onLimitExceeded?: () => void
+}): ForwardLink {
   return {
     inFlightFrames: 0,
     paused: false,
     closed: false,
     cancelWedge: null,
+    budget: options.budget,
     onLimitExceeded: options.onLimitExceeded ?? (() => {})
   }
 }
@@ -94,7 +126,9 @@ function maybeResume(link: ForwardLink, from: ForwardSource, peer: ForwardPeer):
 // - frames: at most spliceHardQueuedFrames in flight, counted by send callback (R5c-1);
 // - bytes: bufferedAmount + frame + queuedFrameOverheadBytes per in-flight frame, at
 //   most spliceHardQueuedBytes (R5a-3, R5c-1);
-// - time: a peer paused above high water for spliceWedgedTimeoutMs (R5c-3).
+// - time: a peer paused above high water for spliceWedgedTimeoutMs (R5c-3);
+// - process: frame + queuedFrameOverheadBytes reserved from the shared process budget,
+//   released by the send callback, on success or error (R5d-4).
 // Any breach closes both sides with LIMIT_EXCEEDED. When the charge (bufferedAmount plus
 // the per-frame overhead) passes spliceHighWaterBytes the source is paused, never
 // dropped; at spliceLowWaterBytes or below it resumes (R5c-2, R5c-5).
@@ -121,8 +155,14 @@ export function forwardFrame(args: {
     failLink(link, from, peer, 'relay link backpressure')
     return
   }
+  const processCharge = frameByteLength(data) + RELAY_ADMISSION_BUDGETS.queuedFrameOverheadBytes
+  if (!link.budget.reserve(processCharge)) {
+    failLink(link, from, peer, 'relay queue limit exceeded')
+    return
+  }
   link.inFlightFrames += 1
   peer.send(data, { binary: isBinary }, () => {
+    link.budget.release(processCharge)
     link.inFlightFrames -= 1
     maybeResume(link, from, peer)
   })

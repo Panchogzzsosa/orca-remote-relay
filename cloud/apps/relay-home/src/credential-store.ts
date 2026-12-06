@@ -89,12 +89,7 @@ export class HomeRelayCredentialStore {
       throw new Error('credential owner must be non-empty')
     }
     // One owner per host: a host's credentials all belong to the account that owns it.
-    const foreign = this.db
-      .prepare(
-        'SELECT 1 AS found FROM credentials WHERE relay_host_id = ? AND owner_sub <> ? LIMIT 1'
-      )
-      .get(args.relayHostId, args.ownerSub)
-    if (foreign !== undefined) {
+    if (this.hasForeignOwner(args.relayHostId, args.ownerSub)) {
       throw new Error(RELAY_HOST_OWNER_CONFLICT_MESSAGE)
     }
     const inserted = this.db
@@ -181,6 +176,24 @@ export class HomeRelayCredentialStore {
       )
       .get(relayHostId, ownerSub, nowMs)
     return row !== undefined
+  }
+
+  // The provisioning owner check: some credential of this host belongs to another account.
+  hasForeignOwner(relayHostId: string, ownerSub: string): boolean {
+    const row = this.db
+      .prepare(
+        'SELECT 1 AS found FROM credentials WHERE relay_host_id = ? AND owner_sub <> ? LIMIT 1'
+      )
+      .get(relayHostId, ownerSub)
+    return row !== undefined
+  }
+
+  // The host has credentials, and every one belongs to this account (revoke, R5d-3).
+  ownsHost(relayHostId: string, ownerSub: string): boolean {
+    const own = this.db
+      .prepare('SELECT 1 AS found FROM credentials WHERE relay_host_id = ? AND owner_sub = ? LIMIT 1')
+      .get(relayHostId, ownerSub)
+    return own !== undefined && !this.hasForeignOwner(relayHostId, ownerSub)
   }
 
   revoke(relayHostId: string): void {

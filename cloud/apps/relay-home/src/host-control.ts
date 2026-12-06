@@ -139,8 +139,7 @@ function activate(
     identity,
     socket,
     generation,
-    controlResumeSecret,
-    clients: new Set()
+    controlResumeSecret
   })
   socket.once('close', () => {
     if (deps.sessions.removeIfCurrent(relayHostId, socket)) {

@@ -20,6 +20,7 @@ import { closeControlSocket } from './control-frame.js'
 import type { HomeRelayConfig } from './config.js'
 import type { HomeRelayCredentialStore } from './credential-store.js'
 import { createDirectorRoutes } from './director.js'
+import { ProcessQueuedByteBudget } from './frame-forwarder.js'
 import { runHostControl } from './host-control.js'
 import { HostDataLegRegistry, type SetAttachTimer } from './host-data-leg.js'
 import { createIpLimiter, DATA_LEG_MAX_PER_MINUTE } from './ingress-limits.js'
@@ -52,6 +53,8 @@ export function createHomeRelayServer(args: {
   now?: () => number
   // Test seam for the host attach deadline.
   setAttachTimer?: SetAttachTimer
+  // Test seam for the process-wide queued-byte cap (R5d-4).
+  processBudget?: ProcessQueuedByteBudget
 }): HomeRelayServer {
   const now = args.now ?? Date.now
   // Unauthenticated upgrade attempts per IP, checked before any identity work.
@@ -71,7 +74,8 @@ export function createHomeRelayServer(args: {
       store: args.store,
       verifyIdentity: args.verifyIdentity,
       now,
-      log: args.log
+      log: args.log,
+      closeHost: (relayHostId) => sessions.revokeHost(relayHostId)
     })
   )
 
@@ -96,6 +100,7 @@ export function createHomeRelayServer(args: {
     store: args.store,
     sessions,
     dataLegs,
+    processBudget: args.processBudget ?? new ProcessQueuedByteBudget(),
     now,
     log: args.log
   }
@@ -213,15 +218,8 @@ export function createHomeRelayServer(args: {
       connTicket: auth.data.connTicket,
       generation: auth.data.generation,
       nowMs: now(),
-      isCurrentControl: (relayHostId, hostSocket, owningGeneration) => {
-        const session = sessions.get(relayHostId)
-        return (
-          session !== undefined &&
-          session.socket === hostSocket &&
-          session.generation === owningGeneration &&
-          sessions.isLive(relayHostId)
-        )
-      }
+      isCurrentControl: (relayHostId, hostSocket, owningGeneration) =>
+        sessions.isCurrentControl(relayHostId, hostSocket, owningGeneration)
     })
     if (!claimed) {
       refuse()
