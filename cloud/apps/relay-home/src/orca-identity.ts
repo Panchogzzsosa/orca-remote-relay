@@ -28,13 +28,21 @@ export function createOrcaJwks(jwksUrl: string): JWTVerifyGetKey {
   return createRemoteJWKSet(url)
 }
 
+export type OrcaIdentity = { userId: string; profileId: string; organizationId: string }
+
+function nonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0
+}
+
+// Fails closed: sub, prof and org must all be non-empty strings. The host challenge
+// transcript binds all three, so a token missing any of them cannot admit a host.
 export async function verifyOrcaAccessToken(args: {
   token: string
   getKey: JWTVerifyGetKey
   issuer: string
   audience: string
-}): Promise<{ userId: string }> {
-  let sub: unknown
+}): Promise<OrcaIdentity> {
+  let claims: { sub: unknown; prof: unknown; org: unknown }
   try {
     const { payload } = await jwtVerify(args.token, args.getKey, {
       algorithms: ALLOWED_ALGORITHMS,
@@ -42,12 +50,12 @@ export async function verifyOrcaAccessToken(args: {
       audience: args.audience,
       requiredClaims: ['exp', 'sub']
     })
-    sub = payload.sub
+    claims = { sub: payload.sub, prof: payload.prof, org: payload.org }
   } catch {
     throw new OrcaIdentityError()
   }
-  if (typeof sub !== 'string' || sub.length === 0) {
+  if (!nonEmptyString(claims.sub) || !nonEmptyString(claims.prof) || !nonEmptyString(claims.org)) {
     throw new OrcaIdentityError()
   }
-  return { userId: sub }
+  return { userId: claims.sub, profileId: claims.prof, organizationId: claims.org }
 }

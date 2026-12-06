@@ -18,10 +18,15 @@ async function sign(
     audience?: string
     expiresAt?: number | string
     sub?: string | null
+    prof?: string | null
+    org?: string | null
     alg?: string
   } = {}
 ): Promise<string> {
-  const jwt = new jose.SignJWT({})
+  const claims: Record<string, string> = {}
+  if (overrides.prof !== null) claims.prof = overrides.prof ?? 'profile-456'
+  if (overrides.org !== null) claims.org = overrides.org ?? 'org-789'
+  const jwt = new jose.SignJWT(claims)
     .setProtectedHeader({ alg: overrides.alg ?? 'ES256', kid: 'test-key' })
     .setIssuer(issuer)
     .setAudience(overrides.audience ?? audience)
@@ -52,14 +57,31 @@ async function expectRefused(token: string, opts: { getKey?: jose.JWTVerifyGetKe
   const inspected = inspect(error, { depth: Infinity, showHidden: true })
   expect(inspected).not.toContain(token)
   expect(inspected).not.toContain('user-123')
+  expect(inspected).not.toContain('profile-456')
+  expect(inspected).not.toContain('org-789')
 }
 
 describe('verifyOrcaAccessToken', () => {
-  it('accepts a valid token and returns sub as userId', async () => {
+  it('accepts a valid token and returns sub, prof and org', async () => {
     const token = await sign(signingKey.privateKey)
     await expect(verifyOrcaAccessToken({ token, getKey, issuer, audience })).resolves.toEqual({
-      userId: 'user-123'
+      userId: 'user-123',
+      profileId: 'profile-456',
+      organizationId: 'org-789'
     })
+  })
+
+  it('refuses a token without prof even when the signature is valid', async () => {
+    await expectRefused(await sign(signingKey.privateKey, { prof: null }))
+  })
+
+  it('refuses a token without org even when the signature is valid', async () => {
+    await expectRefused(await sign(signingKey.privateKey, { org: null }))
+  })
+
+  it('refuses a token whose prof or org is an empty string', async () => {
+    await expectRefused(await sign(signingKey.privateKey, { prof: '' }))
+    await expectRefused(await sign(signingKey.privateKey, { org: '' }))
   })
 
   it('refuses a token with the wrong audience', async () => {
