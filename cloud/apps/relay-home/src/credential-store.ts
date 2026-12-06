@@ -16,6 +16,10 @@ type BindingRow = {
   owner_sub: string
 }
 
+// provision throws exactly this message when a host already belongs to another owner;
+// the provisioning route maps it to 409.
+export const RELAY_HOST_OWNER_CONFLICT_MESSAGE = 'relay host already belongs to another owner'
+
 const BINDING_COLUMNS = 'relay_host_id, credential_version, expires_at_ms, owner_sub'
 
 function toBinding(row: BindingRow): HomeRelayCredentialBinding {
@@ -51,14 +55,15 @@ export class HomeRelayCredentialStore {
   }
 
   // The version is max+1 over every credential this host has ever had, so a newer
-  // credential always outranks an older one. One statement keeps it atomic.
+  // credential always outranks an older one. One statement keeps it atomic, and it
+  // returns the version it assigned.
   provision(args: {
     relayHostId: string
     kind: HomeRelayCredentialKind
     credentialHash: string
     expiresAtMs: number
     ownerSub: string
-  }): void {
+  }): number {
     if (!Number.isSafeInteger(args.expiresAtMs) || args.expiresAtMs < 0) {
       throw new Error('credential expiry must be a non-negative integer epoch ms')
     }
@@ -72,23 +77,25 @@ export class HomeRelayCredentialStore {
       )
       .get(args.relayHostId, args.ownerSub)
     if (foreign !== undefined) {
-      throw new Error('relay host already belongs to another owner')
+      throw new Error(RELAY_HOST_OWNER_CONFLICT_MESSAGE)
     }
-    this.db
+    const inserted = this.db
       .prepare(
         `INSERT INTO credentials
            (credential_hash, relay_host_id, kind, owner_sub, credential_version, expires_at_ms)
          SELECT ?, ?, ?, ?, COALESCE(MAX(credential_version), 0) + 1, ?
-         FROM credentials WHERE relay_host_id = ?`
+         FROM credentials WHERE relay_host_id = ?
+         RETURNING credential_version`
       )
-      .run(
+      .get(
         args.credentialHash,
         args.relayHostId,
         args.kind,
         args.ownerSub,
         args.expiresAtMs,
         args.relayHostId
-      )
+      ) as { credential_version: number | bigint }
+    return Number(inserted.credential_version)
   }
 
   admitResume(args: { presentedHash: string; nowMs: number }): HomeRelayCredentialBinding | null {

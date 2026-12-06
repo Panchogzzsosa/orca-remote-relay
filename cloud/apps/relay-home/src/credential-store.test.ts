@@ -101,6 +101,18 @@ describe('HomeRelayCredentialStore', () => {
     expect(store.admitResume({ presentedHash: 'other', nowMs: 1 })?.credentialVersion).toBe(1)
   })
 
+  it('returns the credential version it assigned', () => {
+    const base = {
+      relayHostId: 'host-1',
+      kind: 'resume' as const,
+      expiresAtMs: FAR_FUTURE,
+      ownerSub: OWNER
+    }
+    expect(store.provision({ ...base, credentialHash: 'h1' })).toBe(1)
+    expect(store.provision({ ...base, credentialHash: 'h2', kind: 'invite' })).toBe(2)
+    expect(store.provision({ ...base, credentialHash: 'other', relayHostId: 'host-2' })).toBe(1)
+  })
+
   it('consumes an invite exactly once', () => {
     provision({ kind: 'invite', credentialHash: INVITE_HASH })
     expect(consume(INVITE_HASH, 1)).toEqual({

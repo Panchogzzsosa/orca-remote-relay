@@ -1,0 +1,91 @@
+import { RELAY_PROTOCOL_LIMITS } from '@orca-cloud/relay-contract/protocol-limits'
+import { RelayHostIdSchema } from '@orca-cloud/relay-contract'
+import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { createMiddleware } from 'hono/factory'
+import { z } from 'zod'
+import {
+  RELAY_HOST_OWNER_CONFLICT_MESSAGE,
+  type HomeRelayCredentialStore
+} from './credential-store.js'
+import type { OrcaIdentity } from './orca-identity.js'
+
+const BEARER_RE = /^Bearer ([^\s]+)$/
+const INVITE_MAX_LIFETIME_MS = 10 * 60 * 1000
+const RESUME_MAX_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000
+
+// No owner field: the owner comes only from the verified token. zod drops unknown keys,
+// so an ownerSub in the body is never read.
+const ProvisionRequestSchema = z.object({
+  relayHostId: RelayHostIdSchema,
+  kind: z.enum(['invite', 'resume']),
+  // sha256 base64url without padding. Refuses a plaintext bearer by shape.
+  credentialHash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  expiresAtMs: z.number().int()
+})
+
+type Env = { Variables: { identity: OrcaIdentity } }
+
+// POST /v1/provision: the Mac installs its host resume credential and mints client
+// invites. Only hashes cross the wire; the owner is the verified Orca token's sub.
+export function createProvisioningRoutes(args: {
+  store: HomeRelayCredentialStore
+  verifyIdentity: (token: string) => Promise<OrcaIdentity>
+  now: () => number
+  log: (line: string) => void
+}): Hono<Env> {
+  const app = new Hono<Env>()
+  // Authenticate before reading any body. Every refusal is a bare 401; the bearer and
+  // the verification error are never logged.
+  const requireIdentity = createMiddleware<Env>(async (context, next) => {
+    const bearer = BEARER_RE.exec(context.req.header('authorization') ?? '')?.[1]
+    if (!bearer) {
+      return context.body(null, 401)
+    }
+    let identity: OrcaIdentity
+    try {
+      identity = await args.verifyIdentity(bearer)
+    } catch {
+      return context.body(null, 401)
+    }
+    context.set('identity', identity)
+    await next()
+  })
+  // Same limit and response as the director route.
+  const limit = bodyLimit({
+    maxSize: RELAY_PROTOCOL_LIMITS.maxHttpBodyBytes,
+    onError: (context) => context.json({ error: 'request_too_large' }, 413)
+  })
+  app.post('/v1/provision', requireIdentity, limit, async (context) => {
+    const body = ProvisionRequestSchema.safeParse(await context.req.json().catch(() => null))
+    if (!body.success) {
+      return context.json({ error: 'invalid_request' }, 400)
+    }
+    const { relayHostId, kind, credentialHash, expiresAtMs } = body.data
+    const nowMs = args.now()
+    const maxLifetimeMs = kind === 'invite' ? INVITE_MAX_LIFETIME_MS : RESUME_MAX_LIFETIME_MS
+    if (expiresAtMs <= nowMs || expiresAtMs > nowMs + maxLifetimeMs) {
+      return context.json({ error: 'invalid_request' }, 400)
+    }
+    let credentialVersion: number
+    try {
+      credentialVersion = args.store.provision({
+        relayHostId,
+        kind,
+        credentialHash,
+        expiresAtMs,
+        ownerSub: context.get('identity').userId
+      })
+    } catch (error) {
+      if (error instanceof Error && error.message === RELAY_HOST_OWNER_CONFLICT_MESSAGE) {
+        return context.json({ error: 'relay_host_owned_by_another_account' }, 409)
+      }
+      // Fixed message; the error may carry the hash in a constraint message, so it is
+      // neither returned nor logged.
+      return context.json({ error: 'internal_error' }, 500)
+    }
+    args.log(`relay-home: provisioned relayHostId=${relayHostId} kind=${kind}`)
+    return context.json({ credentialVersion }, 201)
+  })
+  return app
+}

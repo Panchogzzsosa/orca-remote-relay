@@ -14,6 +14,7 @@ import { createDirectorRoutes } from './director.js'
 import { runHostControl } from './host-control.js'
 import { HostSessionRegistry } from './host-session.js'
 import type { OrcaIdentity } from './orca-identity.js'
+import { createProvisioningRoutes } from './provisioning.js'
 
 // Same cap as the desktop's control socket (relay-control-socket-factory.ts maxPayload).
 const HOST_CONTROL_MAX_PAYLOAD = 64 * 1024
@@ -41,6 +42,15 @@ export function createHomeRelayServer(args: {
   const app = new Hono()
   app.get('/healthz', (context) => context.text('ok'))
   app.route('/', createDirectorRoutes({ publicOrigin: args.config.publicOrigin, now }))
+  app.route(
+    '/',
+    createProvisioningRoutes({
+      store: args.store,
+      verifyIdentity: args.verifyIdentity,
+      now,
+      log: args.log
+    })
+  )
 
   const server = createAdaptorServer({ fetch: app.fetch }) as Server
   const hosts = new WebSocketServer({ noServer: true, maxPayload: HOST_CONTROL_MAX_PAYLOAD })
