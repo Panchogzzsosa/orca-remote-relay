@@ -1,12 +1,16 @@
 import { SECOND_FACTOR_VERIFY_METHOD } from '../../../../../../shared/remote-runtime/pairing/second-factor-verify-contract'
 import type { EnrollmentRecord } from './second-factor-enrollment-store'
 import { isLocked } from './totp-attempt-lockout'
-import { secondFactorEnrollment } from './second-factor-verifier'
-import { relayConnections, type ClosableRelaySocket } from './relay-connection-registry'
+import { relayConnections, secondFactorEnrollment } from './second-factor-verifier'
+import {
+  REVERIFY_MS,
+  type ClosableRelaySocket,
+  type RelayConnectionRegistry
+} from './relay-connection-registry'
 import type { DeviceEntry } from '../device-entry'
 import type { AuthenticatedMobileSocket } from '../../../mobile/mobile-socket-wiring'
 
-export const REVERIFY_MS = 30 * 24 * 60 * 60 * 1000
+export { REVERIFY_MS }
 
 export type RelayPairedFraming = 'v2' | 'legacy'
 
@@ -116,10 +120,12 @@ export function trackRelaySocket(
   device: Pick<DeviceEntry, 'deviceId' | 'scope' | 'relayBinding'> | null,
   socket: Pick<AuthenticatedMobileSocket, 'transport' | 'transcriptHashB64'> & {
     ws: ClosableRelaySocket
-  }
+  },
+  owner: unknown,
+  registry: RelayConnectionRegistry = relayConnections
 ): void {
   if (device) {
-    relayConnections.registerIfRelayPaired(relayStampOf(device, socket), socket.ws)
+    registry.registerIfRelayPaired(relayStampOf(device, socket), socket.ws, owner)
   }
 }
 

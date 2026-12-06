@@ -38,7 +38,7 @@ import {
 } from '../../../daemon/endpoint/publication/daemon-socket-endpoint-path'
 import { errorMessage } from '../../../../shared/errors/error-message'
 import { forgetPeerViewPicks } from '../../../bots/team-share/teammate-peer-view-request'
-import { relayConnections } from './pairing/second-factor/relay-connection-registry'
+import { relayConnections } from './pairing/second-factor/second-factor-verifier'
 import { trackRelaySocket } from './pairing/second-factor/second-factor-gate'
 import {
   loadHostDescriptor,
@@ -270,7 +270,7 @@ export class RuntimeRpcLifecycle extends RuntimeRpcWebSocketDispatch {
       },
       onReady: (socket, firstPairedDevice) => {
         connectionLog.record('connected', socket)
-        trackRelaySocket(deviceRegistry.resolveAuthenticatedPrincipal(socket.device), socket)
+        trackRelaySocket(deviceRegistry.resolveAuthenticatedPrincipal(socket.device), socket, this)
         if (socket.transport.transport === 'direct') {
           this.authenticatedSourceRecorder.note(socket.transport.sourceClass)
         }

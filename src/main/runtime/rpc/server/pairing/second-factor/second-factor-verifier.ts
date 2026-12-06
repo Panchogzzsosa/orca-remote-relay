@@ -1,5 +1,5 @@
 import { consumeBackupCode } from './backup-codes'
-import { relayConnections } from './relay-connection-registry'
+import { RelayConnectionRegistry } from './relay-connection-registry'
 import type {
   EnrollmentRecord,
   SecondFactorEnrollmentStore
@@ -44,10 +44,18 @@ export class SecondFactorEnrollmentSlot {
   private queue: Promise<unknown> = Promise.resolve()
   private readonly nowMs: () => number
   private readonly log: (line: string) => void
+  private readonly connections: RelayConnectionRegistry | undefined
 
-  constructor(deps: { nowMs?: () => number; log?: (line: string) => void } = {}) {
+  constructor(
+    deps: {
+      nowMs?: () => number
+      log?: (line: string) => void
+      connections?: RelayConnectionRegistry
+    } = {}
+  ) {
     this.nowMs = deps.nowMs ?? Date.now
     this.log = deps.log ?? ((line) => console.info(line))
+    this.connections = deps.connections
   }
 
   current(): EnrollmentRecord | null {
@@ -136,14 +144,15 @@ export class SecondFactorEnrollmentSlot {
       }
       const nowLocked = isLocked(lockout, nowMs)
       const outcome = nowLocked ? `rejected (${method}), now locked` : `rejected (${method})`
-      if (nowLocked) {
-        // D7: the lockout is per enrollment, so every relay device's open connection closes now.
-        relayConnections.closeAll('locked')
-      }
       try {
         await store.save(failed)
       } catch {
         this.log(`[runtime] second-factor verify failure not saved for device ${deviceId}`)
+      }
+      const connections = this.connections
+      if (nowLocked && connections) {
+        // D7: the lock is per enrollment, so every relay connection closes, after this reply is sent.
+        setImmediate(() => connections.closeAll('locked'))
       }
       return nowLocked
         ? answer({ ok: false, reason: 'locked' }, outcome)
@@ -166,9 +175,22 @@ export class SecondFactorEnrollmentSlot {
     if (store === this.store) {
       this.record = next
     }
+    this.connections?.noteVerified(deviceId)
     return answer({ ok: true }, `accepted (${method})`)
   }
 }
 
+/** This host's open relay connections, closed on lock or expiry of this host's enrollment (D7). */
+export const relayConnections = new RelayConnectionRegistry({
+  readLastVerifiedMs: (deviceId) => {
+    const verifiedDevices = secondFactorEnrollment.current()?.verifiedDevices
+    return verifiedDevices && Object.hasOwn(verifiedDevices, deviceId)
+      ? verifiedDevices[deviceId].lastVerifiedMs
+      : undefined
+  }
+})
+
 /** This host's one enrollment. Nothing attaches a store until Task 15, so relay calls stay refused. */
-export const secondFactorEnrollment = new SecondFactorEnrollmentSlot()
+export const secondFactorEnrollment = new SecondFactorEnrollmentSlot({
+  connections: relayConnections
+})

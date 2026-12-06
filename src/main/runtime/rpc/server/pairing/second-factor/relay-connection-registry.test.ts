@@ -3,24 +3,49 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { EnrollmentRecord } from './second-factor-enrollment-store'
 import { REVERIFY_MS, trackRelaySocket } from './second-factor-gate'
 import { SecondFactorEnrollmentSlot, type EnrollmentRecordStore } from './second-factor-verifier'
-import {
-  RELAY_CONNECTION_CLOSE_CODE,
-  RelayConnectionRegistry,
-  relayConnections
-} from './relay-connection-registry'
+import { RELAY_CONNECTION_CLOSE_CODE, RelayConnectionRegistry } from './relay-connection-registry'
+import { totpCodeAt } from './totp-code'
 
 const NOW_MS = 1_800_000_000_000
+const SEED = Buffer.from('12345678901234567890', 'ascii')
+const MAX_TIMER_DELAY_MS = 2_147_483_647
+const OWNER = {}
 
-function fakeSocket() {
-  return { close: vi.fn<(code: number, reason: string) => void>() }
+function fakeSocket(events: string[] = []) {
+  return {
+    close: vi.fn<(code: number, reason: string) => void>(() => {
+      events.push('close')
+    })
+  }
 }
 
-function enrolledSlot() {
+function relaySocketMeta(ws: ReturnType<typeof fakeSocket>) {
+  return {
+    transport: {
+      transport: 'relay' as const,
+      relayHostId: 'host',
+      relayDeviceId: 'linux-1',
+      basisConnId: 'conn',
+      credentialKind: 'resume' as const
+    },
+    transcriptHashB64: 'transcript',
+    ws
+  }
+}
+
+const relayDevice = (deviceId: string) => ({
+  deviceId,
+  scope: 'runtime' as const,
+  relayBinding: undefined
+})
+
+/** A slot and a registry wired as in production: the registry reads the slot's verifications. */
+function enrolledHost(verifiedDevices: EnrollmentRecord['verifiedDevices'] = {}) {
   let saved: EnrollmentRecord = {
     seedBase32: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
     backupCodeHashes: [],
     lockout: { consecutiveFailures: 0, lockedUntilMs: null },
-    verifiedDevices: {}
+    verifiedDevices
   }
   const store: EnrollmentRecordStore = {
     load: async () => structuredClone(saved),
@@ -28,93 +53,138 @@ function enrolledSlot() {
       saved = structuredClone(next)
     }
   }
-  const slot = new SecondFactorEnrollmentSlot({ nowMs: () => NOW_MS, log: () => {} })
+  const registry: RelayConnectionRegistry = new RelayConnectionRegistry({
+    readLastVerifiedMs: (deviceId) => slot.current()?.verifiedDevices[deviceId]?.lastVerifiedMs
+  })
+  const slot = new SecondFactorEnrollmentSlot({ log: () => {}, connections: registry })
   slot.attachStore(store)
-  return slot
+  return { slot, registry }
 }
 
-const tracked: ReturnType<typeof fakeSocket>[] = []
-
 afterEach(() => {
-  tracked.splice(0).forEach((socket) => relayConnections.forgetSocket(socket))
   vi.useRealTimers()
 })
 
 describe('relay connection registry', () => {
-  it('closes every relay-paired socket when the enrollment locks, and never a direct one', async () => {
-    const relaySocket = fakeSocket()
-    const directSocket = fakeSocket()
-    const relayDevice = { deviceId: 'linux-1', scope: 'runtime' as const, relayBinding: undefined }
-    const directDevice = { deviceId: 'linux-2', scope: 'runtime' as const, relayBinding: undefined }
-    trackRelaySocket(relayDevice, {
-      transport: {
-        transport: 'relay',
-        relayHostId: 'host',
-        relayDeviceId: 'linux-1',
-        basisConnId: 'conn',
-        credentialKind: 'resume'
-      },
-      transcriptHashB64: 'transcript',
-      ws: relaySocket
-    })
-    trackRelaySocket(directDevice, {
-      transport: { transport: 'direct' },
-      transcriptHashB64: 'transcript',
-      ws: directSocket
-    })
-    tracked.push(relaySocket, directSocket)
+  it('closes every relay-paired socket after the reply to the locking verify, never a direct one', async () => {
+    const events: string[] = []
+    const { slot, registry } = enrolledHost()
+    const relaySocket = fakeSocket(events)
+    const directSocket = fakeSocket(events)
+    trackRelaySocket(relayDevice('linux-1'), relaySocketMeta(relaySocket), OWNER, registry)
+    trackRelaySocket(
+      relayDevice('linux-2'),
+      { transport: { transport: 'direct' }, transcriptHashB64: 'transcript', ws: directSocket },
+      OWNER,
+      registry
+    )
 
-    const slot = enrolledSlot()
     for (let attempt = 1; attempt < 5; attempt++) {
       await slot.verify('linux-1', 'wrong-backup-code')
     }
+    await new Promise((resolve) => setImmediate(resolve))
     expect(relaySocket.close).not.toHaveBeenCalled()
 
-    await expect(slot.verify('linux-1', 'wrong-backup-code')).resolves.toEqual({
-      ok: false,
-      reason: 'locked'
-    })
+    const reply = await slot.verify('linux-1', 'wrong-backup-code')
+    events.push('reply')
+    expect(reply).toEqual({ ok: false, reason: 'locked' })
+    expect(events).toEqual(['reply'])
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(events).toEqual(['reply', 'close'])
     expect(relaySocket.close).toHaveBeenCalledExactlyOnceWith(RELAY_CONNECTION_CLOSE_CODE, 'locked')
     expect(directSocket.close).not.toHaveBeenCalled()
   })
 
-  it('sweeps every 30 seconds, closing only a device whose verification is older than REVERIFY_MS', () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(NOW_MS)
-    const registry = new RelayConnectionRegistry()
-    const stale = fakeSocket()
-    const fresh = fakeSocket()
+  it('closes only the expired device, at lastVerifiedMs + REVERIFY_MS and not before', () => {
+    vi.useFakeTimers({ now: NOW_MS })
+    expect(REVERIFY_MS).toBeGreaterThan(MAX_TIMER_DELAY_MS)
+    const verified: Record<string, number> = { expiring: NOW_MS, later: NOW_MS + 60_000 }
+    const registry = new RelayConnectionRegistry({
+      readLastVerifiedMs: (deviceId) => verified[deviceId]
+    })
+    const expiring = fakeSocket()
+    const expiringSecond = fakeSocket()
+    const later = fakeSocket()
     const neverVerified = fakeSocket()
-    registry.register('stale', stale)
-    registry.register('fresh', fresh)
+    registry.register('expiring', expiring)
+    registry.register('expiring', expiringSecond)
+    registry.register('later', later)
     registry.register('never', neverVerified)
-    const verifiedDevices = {
-      stale: { lastVerifiedMs: NOW_MS - REVERIFY_MS - 1, lastAcceptedStep: 1 },
-      fresh: { lastVerifiedMs: NOW_MS - 1000, lastAcceptedStep: 1 }
-    }
-    const stopSweep = registry.startSweep(() => ({ verifiedDevices }), REVERIFY_MS)
 
-    vi.advanceTimersByTime(29_999)
-    expect(stale.close).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(REVERIFY_MS - 1)
+    expect(expiring.close).not.toHaveBeenCalled()
     vi.advanceTimersByTime(1)
-    expect(stale.close).toHaveBeenCalledExactlyOnceWith(
+    expect(expiring.close).toHaveBeenCalledExactlyOnceWith(
       RELAY_CONNECTION_CLOSE_CODE,
       'second-factor-expired'
     )
-    expect(fresh.close).not.toHaveBeenCalled()
+    expect(expiringSecond.close).toHaveBeenCalledOnce()
+    expect(later.close).not.toHaveBeenCalled()
     expect(neverVerified.close).not.toHaveBeenCalled()
-    stopSweep()
   })
 
-  it('leaves an unregistered socket open and treats an unknown device as a no-op', () => {
-    const registry = new RelayConnectionRegistry()
+  it('re-arms on a verify before expiry, so the sockets stay open past the original instant', async () => {
+    vi.useFakeTimers({ now: NOW_MS, toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { slot, registry } = enrolledHost({
+      'linux-1': { lastVerifiedMs: NOW_MS, lastAcceptedStep: 0 }
+    })
+    // One failed attempt loads the record from the store, as the first verify on a host does.
+    await slot.verify('linux-1', 'wrong-backup-code')
+    const socket = fakeSocket()
+    trackRelaySocket(relayDevice('linux-1'), relaySocketMeta(socket), OWNER, registry)
+
+    vi.advanceTimersByTime(REVERIFY_MS - 60_000)
+    const reverifiedAt = Date.now()
+    await expect(
+      slot.verify('linux-1', totpCodeAt(SEED, Math.floor(reverifiedAt / 1000)))
+    ).resolves.toEqual({ ok: true })
+
+    vi.advanceTimersByTime(120_000)
+    expect(socket.close).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(reverifiedAt + REVERIFY_MS - Date.now() - 1)
+    expect(socket.close).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(socket.close).toHaveBeenCalledExactlyOnceWith(
+      RELAY_CONNECTION_CLOSE_CODE,
+      'second-factor-expired'
+    )
+  })
+
+  it('keeps two registry instances apart', () => {
+    vi.useFakeTimers({ now: NOW_MS })
+    const first = new RelayConnectionRegistry({ readLastVerifiedMs: () => NOW_MS })
+    const second = new RelayConnectionRegistry({ readLastVerifiedMs: () => NOW_MS + 60_000 })
+    const inFirst = fakeSocket()
+    const inSecond = fakeSocket()
+    first.register('linux-1', inFirst)
+    second.register('linux-1', inSecond)
+
+    first.closeAll('locked')
+    expect(inFirst.close).toHaveBeenCalledOnce()
+    expect(inSecond.close).not.toHaveBeenCalled()
+
+    vi.advanceTimersByTime(REVERIFY_MS)
+    expect(inSecond.close).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(60_000)
+    expect(inSecond.close).toHaveBeenCalledOnce()
+  })
+
+  it("leaves unregistered sockets and a stopped server's sockets open; an unknown device is a no-op", () => {
+    const registry = new RelayConnectionRegistry({ readLastVerifiedMs: () => undefined })
     const gone = fakeSocket()
-    const unregister = registry.register('linux-1', gone)
-    unregister()
+    const stoppedServers = fakeSocket()
+    const runningServers = fakeSocket()
+    registry.register('linux-1', gone)()
+    registry.register('linux-2', stoppedServers, 'stopped-server')
+    registry.register('linux-2', runningServers, 'running-server')
+    registry.forgetOwner('stopped-server')
 
     registry.closeDevice('linux-1', 'second-factor-expired')
     registry.closeAll('locked')
     expect(() => registry.closeDevice('unknown', 'second-factor-expired')).not.toThrow()
     expect(gone.close).not.toHaveBeenCalled()
+    expect(stoppedServers.close).not.toHaveBeenCalled()
+    expect(runningServers.close).toHaveBeenCalledOnce()
   })
 })

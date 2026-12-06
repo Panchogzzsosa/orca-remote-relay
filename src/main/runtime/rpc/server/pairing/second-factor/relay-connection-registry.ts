@@ -1,43 +1,80 @@
 import type { RelayStamp } from './second-factor-gate'
-import type { EnrollmentRecord } from './second-factor-enrollment-store'
+
+export const REVERIFY_MS = 30 * 24 * 60 * 60 * 1000
 
 /** The runtime socket's existing auth-failure code: the client redials, then the gate asks for a code. */
 export const RELAY_CONNECTION_CLOSE_CODE = 4001
-export const RELAY_CONNECTION_SWEEP_MS = 30_000
+// Why: Node fires a longer setTimeout after 1 ms, so a 30-day wait is armed in capped legs.
+const MAX_TIMER_DELAY_MS = 2_147_483_647
 
 export type ClosableRelaySocket = { close(code: number, reason: string): void }
 
-/** Open relay-paired sockets by relay device id. Closing one cuts only the remote connection;
- *  the Mac's terminal processes keep running (D7). */
-export class RelayConnectionRegistry {
-  private readonly sockets = new Map<string, Set<ClosableRelaySocket>>()
-  private sweepTimer: ReturnType<typeof setInterval> | null = null
+type RelayConnectionRegistryDeps = {
+  /** The device's last verification, or undefined when it never verified. */
+  readLastVerifiedMs: (deviceId: string) => number | undefined
+  reverifyMs?: number
+}
 
-  register(deviceId: string, socket: ClosableRelaySocket): () => void {
-    const open = this.sockets.get(deviceId) ?? new Set<ClosableRelaySocket>()
-    this.sockets.set(deviceId, open.add(socket))
-    return () => this.forget(deviceId, socket)
+/** Open relay-paired sockets, each with its relay device and owning server. Closing one cuts only
+ *  the remote connection; the Mac's terminal processes keep running (D7). */
+export class RelayConnectionRegistry {
+  private readonly sockets = new Map<ClosableRelaySocket, { deviceId: string; owner: unknown }>()
+  private readonly expiries = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly reverifyMs: number
+
+  constructor(private readonly deps: RelayConnectionRegistryDeps) {
+    this.reverifyMs = deps.reverifyMs ?? REVERIFY_MS
+  }
+
+  register(deviceId: string, socket: ClosableRelaySocket, owner?: unknown): () => void {
+    this.sockets.set(socket, { deviceId, owner })
+    if (!this.expiries.has(deviceId)) {
+      this.armExpiry(deviceId)
+    }
+    return () => this.forgetSocket(socket)
   }
 
   /** Direct sockets and non-runtime devices carry no relay stamp, so they are never registered. */
-  registerIfRelayPaired(stamp: RelayStamp, socket: ClosableRelaySocket): (() => void) | null {
+  registerIfRelayPaired(
+    stamp: RelayStamp,
+    socket: ClosableRelaySocket,
+    owner?: unknown
+  ): (() => void) | null {
     if (stamp.relayPaired !== true || stamp.relayDeviceId === undefined) {
       return null
     }
-    return this.register(stamp.relayDeviceId, socket)
+    return this.register(stamp.relayDeviceId, socket, owner)
   }
 
-  /** Runs on the socket's close event, whichever device it was registered under. */
+  /** Runs on the socket's close event. */
   forgetSocket(socket: ClosableRelaySocket): void {
-    for (const deviceId of Array.from(this.sockets.keys())) {
-      this.forget(deviceId, socket)
+    const entry = this.sockets.get(socket)
+    this.sockets.delete(socket)
+    if (entry && this.socketsOf(entry.deviceId).length === 0) {
+      this.clearExpiry(entry.deviceId)
+    }
+  }
+
+  /** A stopping server forgets only the sockets it registered. */
+  forgetOwner(owner: unknown): void {
+    for (const [socket, entry] of Array.from(this.sockets)) {
+      if (entry.owner === owner) {
+        this.forgetSocket(socket)
+      }
+    }
+  }
+
+  /** A successful verify moves the device's expiry to its new verification. */
+  noteVerified(deviceId: string): void {
+    if (this.socketsOf(deviceId).length > 0) {
+      this.armExpiry(deviceId)
     }
   }
 
   closeDevice(deviceId: string, reason: string): void {
-    const open = this.sockets.get(deviceId)
-    this.sockets.delete(deviceId)
-    for (const socket of open ?? []) {
+    this.clearExpiry(deviceId)
+    for (const socket of this.socketsOf(deviceId)) {
+      this.sockets.delete(socket)
       try {
         socket.close(RELAY_CONNECTION_CLOSE_CODE, reason)
       } catch {
@@ -47,60 +84,55 @@ export class RelayConnectionRegistry {
   }
 
   closeAll(reason: string): void {
-    for (const deviceId of Array.from(this.sockets.keys())) {
+    for (const deviceId of new Set(Array.from(this.sockets.values(), (entry) => entry.deviceId))) {
       this.closeDevice(deviceId, reason)
     }
   }
 
-  /** A device that never verified is left alone: the gate already refuses its every call. */
-  sweep(
-    nowMs: number,
-    verifiedDevices: Record<string, { lastVerifiedMs: number }>,
-    reverifyMs: number
-  ): void {
-    for (const deviceId of Array.from(this.sockets.keys())) {
-      const verified = Object.hasOwn(verifiedDevices, deviceId)
-        ? verifiedDevices[deviceId]
-        : undefined
-      // Same comparison as the gate, so a NaN timestamp counts as expired.
-      if (verified && !(nowMs - verified.lastVerifiedMs <= reverifyMs)) {
-        this.closeDevice(deviceId, 'second-factor-expired')
+  private socketsOf(deviceId: string): ClosableRelaySocket[] {
+    return Array.from(this.sockets)
+      .filter(([, entry]) => entry.deviceId === deviceId)
+      .map(([socket]) => socket)
+  }
+
+  private clearExpiry(deviceId: string): void {
+    clearTimeout(this.expiries.get(deviceId))
+    this.expiries.delete(deviceId)
+  }
+
+  /** A device that never verified gets no timer: the gate already refuses its every call. */
+  private armExpiry(deviceId: string): void {
+    this.clearExpiry(deviceId)
+    const lastVerifiedMs = this.deps.readLastVerifiedMs(deviceId)
+    if (lastVerifiedMs === undefined) {
+      return
+    }
+    if (!Number.isFinite(lastVerifiedMs)) {
+      this.closeDevice(deviceId, 'second-factor-expired')
+      return
+    }
+    this.scheduleExpiry(deviceId, lastVerifiedMs)
+  }
+
+  private scheduleExpiry(deviceId: string, lastVerifiedMs: number): void {
+    const expiresAtMs = lastVerifiedMs + this.reverifyMs
+    const delayMs = Math.min(Math.max(expiresAtMs - Date.now(), 0), MAX_TIMER_DELAY_MS)
+    const timer = setTimeout(() => {
+      this.expiries.delete(deviceId)
+      if (Date.now() < expiresAtMs) {
+        this.scheduleExpiry(deviceId, lastVerifiedMs)
+        return
       }
-    }
-  }
-
-  /** Starts the one sweep timer (idempotent); the returned function clears it at shutdown. */
-  startSweep(
-    readRecord: () => Pick<EnrollmentRecord, 'verifiedDevices'> | null,
-    reverifyMs: number
-  ): () => void {
-    if (!this.sweepTimer) {
-      this.sweepTimer = setInterval(() => {
-        const record = readRecord()
-        if (record) {
-          this.sweep(Date.now(), record.verifiedDevices, reverifyMs)
-        }
-      }, RELAY_CONNECTION_SWEEP_MS)
-      // Why: bookkeeping must never hold the process open.
-      this.sweepTimer.unref?.()
-    }
-    return () => this.stopSweep()
-  }
-
-  stopSweep(): void {
-    if (this.sweepTimer) {
-      clearInterval(this.sweepTimer)
-      this.sweepTimer = null
-    }
-  }
-
-  private forget(deviceId: string, socket: ClosableRelaySocket): void {
-    const open = this.sockets.get(deviceId)
-    if (open?.delete(socket) && open.size === 0) {
-      this.sockets.delete(deviceId)
-    }
+      const current = this.deps.readLastVerifiedMs(deviceId)
+      // A record that went away also closes: the gate refuses every call without one.
+      if (current === undefined || current === lastVerifiedMs) {
+        this.closeDevice(deviceId, 'second-factor-expired')
+      } else {
+        this.armExpiry(deviceId)
+      }
+    }, delayMs)
+    // Why: an expiry timer must never hold the process open.
+    timer.unref?.()
+    this.expiries.set(deviceId, timer)
   }
 }
-
-/** This host's open relay connections; the verifier closes them all when the enrollment locks. */
-export const relayConnections = new RelayConnectionRegistry()
