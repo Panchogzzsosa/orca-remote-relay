@@ -38,7 +38,10 @@ describe('SecondFactorEnrollment', () => {
   })
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
-  function harness(seeds: Uint8Array[], options: { clearFails?: boolean } = {}) {
+  function harness(
+    seeds: Uint8Array[],
+    options: { clearFails?: boolean; platform?: NodeJS.Platform } = {}
+  ) {
     let nowMs = NOW_MS
     const lines: string[] = []
     const fileStore = new SecondFactorEnrollmentStore({ filePath, encrypt, decrypt })
@@ -64,6 +67,7 @@ describe('SecondFactorEnrollment', () => {
       slot,
       connections,
       isSecureStorageAvailable: () => true,
+      platform: options.platform ?? 'darwin',
       // The 20-byte draw is the seed; backup codes draw 8 and 16 bytes.
       randomBytes: (length) => (length === 20 ? pendingSeeds.shift()! : cryptoRandomBytes(length)),
       nowMs: () => nowMs,
@@ -84,6 +88,7 @@ describe('SecondFactorEnrollment', () => {
     expect(existsSync(filePath)).toBe(false)
     expect(slot.current()).toBeNull()
     expect(enrollment.status()).toEqual({
+      supported: true,
       enrolled: false,
       pendingEnrollment: true,
       resetPending: false,
@@ -112,6 +117,7 @@ describe('SecondFactorEnrollment', () => {
     }
     expect(slot.current()).toEqual(saved)
     expect(enrollment.status()).toEqual({
+      supported: true,
       enrolled: true,
       pendingEnrollment: false,
       resetPending: false,
@@ -151,6 +157,7 @@ describe('SecondFactorEnrollment', () => {
       )?.[0]
     ).toBe('second-factor-required')
     expect(enrollment.status()).toEqual({
+      supported: true,
       enrolled: false,
       pendingEnrollment: false,
       resetPending: false,
@@ -162,6 +169,24 @@ describe('SecondFactorEnrollment', () => {
     expect(await enrollment.reset()).toEqual({ ok: true })
     expect(existsSync(filePath)).toBe(false)
     expect(await enrollment.reset()).toEqual({ ok: true })
+  })
+
+  it('refuses to enroll off macOS and writes nothing', async () => {
+    const { enrollment, slot } = harness([SEED_A], { platform: 'linux' })
+    expect(await enrollment.enroll()).toEqual({ ok: false, reason: 'platform-unsupported' })
+    expect(await enrollment.confirm(codeAt(SEED_A, NOW_MS))).toEqual({
+      ok: false,
+      reason: 'platform-unsupported'
+    })
+    expect(existsSync(filePath)).toBe(false)
+    expect(slot.current()).toBeNull()
+    expect(enrollment.status()).toEqual({
+      supported: false,
+      enrolled: false,
+      pendingEnrollment: false,
+      resetPending: false,
+      storage: 'ready'
+    })
   })
 
   it('a failed reset keeps the old enrollment revoked in this process', async () => {

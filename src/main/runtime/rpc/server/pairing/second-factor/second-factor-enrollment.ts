@@ -31,6 +31,7 @@ export type SecondFactorEnrollmentDeps = {
   connections: Pick<RelayConnectionRegistry, 'closeAll'>
   /** False when the OS secret store cannot protect the seed; enroll and confirm then refuse. */
   isSecureStorageAvailable: () => boolean
+  platform?: NodeJS.Platform
   randomBytes?: (length: number) => Uint8Array
   nowMs?: () => number
   log?: (line: string) => void
@@ -45,6 +46,8 @@ export class SecondFactorEnrollment {
   private readonly slot: SecondFactorEnrollmentDeps['slot']
   private readonly connections: SecondFactorEnrollmentDeps['connections']
   private readonly isSecureStorageAvailable: () => boolean
+  // Why: v1 relies on the macOS Keychain; the Linux guard would accept a basic_text backend.
+  private readonly supported: boolean
   private readonly randomBytes: (length: number) => Uint8Array
   private readonly nowMs: () => number
   private readonly log: (line: string) => void
@@ -53,6 +56,7 @@ export class SecondFactorEnrollment {
     this.slot = deps.slot
     this.connections = deps.connections
     this.isSecureStorageAvailable = deps.isSecureStorageAvailable
+    this.supported = (deps.platform ?? process.platform) === 'darwin'
     this.randomBytes = deps.randomBytes ?? cryptoRandomBytes
     this.nowMs = deps.nowMs ?? Date.now
     this.log = deps.log ?? ((line) => console.info(line))
@@ -60,6 +64,7 @@ export class SecondFactorEnrollment {
 
   status(): SecondFactorEnrollmentStatus {
     return {
+      supported: this.supported,
       enrolled: this.slot.current() !== null,
       pendingEnrollment: this.pending !== null,
       resetPending: this.slot.isRevoked(),
@@ -73,6 +78,10 @@ export class SecondFactorEnrollment {
 
   enroll(): Promise<SecondFactorEnrollResult> {
     return this.enqueue(async () => {
+      if (!this.supported) {
+        this.log('[runtime] second-factor enroll refused (platform unsupported)')
+        return { ok: false, reason: 'platform-unsupported' }
+      }
       if (!this.isSecureStorageAvailable()) {
         this.log('[runtime] second-factor enroll refused (secure storage unavailable)')
         return { ok: false, reason: 'secure-storage-unavailable' }
@@ -99,6 +108,10 @@ export class SecondFactorEnrollment {
 
   confirm(code: string): Promise<SecondFactorConfirmResult> {
     return this.enqueue(async () => {
+      if (!this.supported) {
+        this.log('[runtime] second-factor confirm refused (platform unsupported)')
+        return { ok: false, reason: 'platform-unsupported' }
+      }
       if (!this.isSecureStorageAvailable()) {
         this.log('[runtime] second-factor confirm refused (secure storage unavailable)')
         return { ok: false, reason: 'secure-storage-unavailable' }

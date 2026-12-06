@@ -10,6 +10,8 @@ export const SECOND_FACTOR_ENROLLMENT_CHANNELS = {
 } as const
 
 export type SecondFactorEnrollmentStatus = {
+  // v1 enrolls only on macOS; the renderer hides the section when false.
+  supported: boolean
   enrolled: boolean
   pendingEnrollment: boolean
   // A reset whose file removal failed: the old record stays revoked in this process; retry reset.
@@ -21,7 +23,11 @@ export type SecondFactorEnrollResult =
   | { ok: true; otpauthUri: string }
   | {
       ok: false
-      reason: 'already-enrolled' | 'enrollment-unreadable' | 'secure-storage-unavailable'
+      reason:
+        | 'already-enrolled'
+        | 'enrollment-unreadable'
+        | 'secure-storage-unavailable'
+        | 'platform-unsupported'
     }
 
 export type SecondFactorConfirmResult =
@@ -36,6 +42,7 @@ export type SecondFactorConfirmResult =
         | 'enrollment-unreadable'
         | 'secure-storage-unavailable'
         | 'save-failed'
+        | 'platform-unsupported'
     }
 
 export type SecondFactorResetResult = { ok: true } | { ok: false; reason: 'reset-failed' }
