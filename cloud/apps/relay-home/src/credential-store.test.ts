@@ -20,11 +20,7 @@ describe('HomeRelayCredentialStore', () => {
     store = new HomeRelayCredentialStore(file)
   })
   afterEach(() => {
-    try {
-      store.close()
-    } catch {
-      // already closed
-    }
+    store.close()
     rmSync(dir, { recursive: true, force: true })
   })
 
@@ -39,6 +35,8 @@ describe('HomeRelayCredentialStore', () => {
     const bytes = readFileSync(file).toString('latin1')
     expect(bytes).toContain(RESUME_HASH)
     expect(bytes).not.toContain(RESUME_BEARER)
+    // Reopen so afterEach can close the store unconditionally.
+    store = new HomeRelayCredentialStore(file)
   })
 
   it('keeps credentials across a restart', () => {
