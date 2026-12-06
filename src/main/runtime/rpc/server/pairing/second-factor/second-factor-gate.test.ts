@@ -21,7 +21,12 @@ import { totpCodeAt } from './totp-code'
 import { mintBackupCodes } from './backup-codes'
 import { LOCKOUT_MS } from './totp-attempt-lockout'
 import type { EnrollmentRecord } from './second-factor-enrollment-store'
-import { gateRelayRuntimeCall, refuseRelayPairedCall, REVERIFY_MS } from './second-factor-gate'
+import {
+  gateRelayRuntimeCall,
+  isRelayPairedMethodAllowed,
+  refuseRelayPairedCall,
+  REVERIFY_MS
+} from './second-factor-gate'
 import {
   SecondFactorEnrollmentSlot,
   secondFactorEnrollment,
@@ -274,6 +279,16 @@ describe('the websocket path for a relay-paired device', () => {
             ran(ctx.pairedDeviceId)
             return { ranHere: true }
           }
+        }),
+        defineMethod({
+          name: 'pairing.exchangeTicket',
+          permission: 'device-self',
+          share: 'not-shared',
+          params: null,
+          handler: (_params, ctx) => {
+            ran(ctx.pairedDeviceId)
+            return { exchanged: true }
+          }
         })
       ],
       userDataPath: mkdtempSync(join(tmpdir(), 'second-factor-gate-'))
@@ -366,6 +381,33 @@ describe('the websocket path for a relay-paired device', () => {
     expect(await call(laptop, 'terminal.create', { over: 'relay', framing: 'v2' })).toMatchObject({
       ok: true
     })
+  })
+
+  it('allows pairing.exchangeTicket for a relay device only after verification, by exact name', async () => {
+    const { registry, ran, call } = desktop()
+    const laptop = registry.addDevice('Laptop', 'runtime')
+    const v2Relay = { over: 'relay', framing: 'v2' } as const
+    expect(await call(laptop, 'pairing.exchangeTicket', v2Relay)).toMatchObject({
+      ok: false,
+      error: { code: 'second-factor-required' }
+    })
+    expect(ran).not.toHaveBeenCalled()
+    await verifyThroughSlot(laptop.deviceId)
+    expect(await call(laptop, 'pairing.exchangeTicket', v2Relay)).toMatchObject({
+      ok: true,
+      result: { exchanged: true }
+    })
+    expect(ran).toHaveBeenCalledExactlyOnceWith(laptop.deviceId)
+    expect(isRelayPairedMethodAllowed('pairing.provisionRelay')).toBe(false)
+    expect(isRelayPairedMethodAllowed('pairing.exchangeTicketX')).toBe(false)
+  })
+
+  it('leaves a direct device calling pairing.exchangeTicket ungated', async () => {
+    const { registry, call } = desktop()
+    const laptop = registry.addDevice('Laptop', 'runtime')
+    expect(
+      await call(laptop, 'pairing.exchangeTicket', { over: 'direct', framing: 'v2' })
+    ).toMatchObject({ ok: true, result: { exchanged: true } })
   })
 
   it('refuses a gated call naming a host before relayRuntimeClientCall runs', async () => {

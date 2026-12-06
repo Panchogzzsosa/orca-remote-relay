@@ -6,7 +6,10 @@ import {
   RUNTIME_RELAY_OFFER_VERSION,
   type PairingOffer
 } from './mobile-relay-pairing-offer'
-import { PAIRING_INPUT_MAX_CHARACTERS } from './mobile-pairing-protocol-limits'
+import {
+  PAIRING_DEVICE_TOKEN_MAX_CHARACTERS,
+  PAIRING_INPUT_MAX_CHARACTERS
+} from './mobile-pairing-protocol-limits'
 import { isTailnetIPv4Address } from '../../network/tailnet-address'
 import { lazyZodSchema } from '../../schema/lazy-zod-schema'
 
@@ -164,6 +167,8 @@ export type ParsedRelayAccessLink = {
   kind: 'relay'
   relay: { directorUrl: string; relayHostId: string; inviteToken: string }
   publicKeyB64: string
+  /** The offer's single-use deviceToken, exchanged only after second-factor verification. */
+  ticket: string
 }
 
 export type ParseRelayAccessLinkResult =
@@ -176,6 +181,7 @@ const RELAY_LINK_PARAM_PATHS: Record<string, PropertyKey[]> = {
   host: ['relay', 'relayHostId'],
   invite: ['relay', 'inviteToken'],
   pin: ['publicKeyB64'],
+  ticket: ['ticket'],
   scope: ['scope']
 }
 
@@ -188,6 +194,7 @@ const RelayAccessLinkSchema = lazyZodSchema(() =>
     publicKeyB64: z
       .string()
       .refine(isCanonicalBase64Key, 'Relay access links require a canonical 32-byte public key'),
+    ticket: z.string().min(1).max(PAIRING_DEVICE_TOKEN_MAX_CHARACTERS),
     relay: z.object({
       directorUrl: PAIRING_RELAY_OFFER_FIELDS.directorUrl,
       relayHostId: PAIRING_RELAY_OFFER_FIELDS.relayHostId,
@@ -224,7 +231,10 @@ export function parseRelayAccessLink(input: string): ParseRelayAccessLinkResult 
   for (const [name, value] of url.searchParams) {
     const path = RELAY_LINK_PARAM_PATHS[name]
     if (!path) {
-      return relayLinkRefusal([name], 'Relay access links take only relay, host, invite and pin.')
+      return relayLinkRefusal(
+        [name],
+        'Relay access links take only relay, host, invite, pin and ticket.'
+      )
     }
     if (name in fields) {
       return relayLinkRefusal(path, 'This relay access link repeats a parameter.')
@@ -234,6 +244,7 @@ export function parseRelayAccessLink(input: string): ParseRelayAccessLinkResult 
   const parsed = RelayAccessLinkSchema.safeParse({
     scope: fields.scope,
     publicKeyB64: fields.pin,
+    ticket: fields.ticket,
     relay: { directorUrl: fields.relay, relayHostId: fields.host, inviteToken: fields.invite }
   })
   if (!parsed.success) {
@@ -242,7 +253,12 @@ export function parseRelayAccessLink(input: string): ParseRelayAccessLinkResult 
   }
   return {
     ok: true,
-    value: { kind: 'relay', relay: parsed.data.relay, publicKeyB64: parsed.data.publicKeyB64 }
+    value: {
+      kind: 'relay',
+      relay: parsed.data.relay,
+      publicKeyB64: parsed.data.publicKeyB64,
+      ticket: parsed.data.ticket
+    }
   }
 }
 
@@ -255,7 +271,8 @@ export function relayAccessLinkFromOffer(offer: PairingOffer): string {
     relay: offer.relay.directorUrl,
     host: offer.relay.relayHostId,
     invite: offer.relay.inviteToken,
-    pin: offer.publicKeyB64
+    pin: offer.publicKeyB64,
+    ticket: offer.deviceToken
   })
   return `orca://pair?${params.toString()}`
 }

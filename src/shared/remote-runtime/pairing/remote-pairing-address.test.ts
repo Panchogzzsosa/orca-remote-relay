@@ -24,7 +24,8 @@ function relayLink(params: Record<string, string>): string {
   return `orca://pair?${new URLSearchParams(params).toString()}`
 }
 
-const VALID = { relay: 'https://relay.test', host: HOST, invite: INVITE, pin: PIN }
+const TICKET = 'single-use-pairing-ticket'
+const VALID = { relay: 'https://relay.test', host: HOST, invite: INVITE, pin: PIN, ticket: TICKET }
 
 function refusal(input: string) {
   const result = parseRelayAccessLink(input)
@@ -56,9 +57,18 @@ describe('relay access link', () => {
       value: {
         kind: 'relay',
         relay: { directorUrl: 'https://relay.test', relayHostId: HOST, inviteToken: INVITE },
-        publicKeyB64: PIN
+        publicKeyB64: PIN,
+        ticket: 'token'
       }
     })
+  })
+
+  it('refuses a link without a ticket, and never echoes the ticket in a refusal', () => {
+    const { ticket: _ticket, ...ticketless } = VALID
+    expect(refusal(relayLink(ticketless))?.path).toEqual(['ticket'])
+    const refused = refusal(relayLink({ ...VALID, relay: 'http://relay.test' }))
+    expect(refused?.message).not.toContain(TICKET)
+    expect(refusal(`${relayLink(VALID)}&ticket=again`)).toMatchObject({ path: ['ticket'] })
   })
 
   it('refuses a relay origin that is not a canonical https origin', () => {

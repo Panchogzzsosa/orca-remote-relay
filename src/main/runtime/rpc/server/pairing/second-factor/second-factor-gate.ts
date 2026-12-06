@@ -1,3 +1,4 @@
+import { EXCHANGE_PAIRING_TICKET_METHOD } from '../../../../../../shared/remote-runtime/pairing/ticket-exchange-capability'
 import { SECOND_FACTOR_VERIFY_METHOD } from '../../../../../../shared/remote-runtime/pairing/second-factor-verify-contract'
 import type { EnrollmentRecord } from './second-factor-enrollment-store'
 import { isLocked } from './totp-attempt-lockout'
@@ -49,6 +50,8 @@ const PERSON_VIEW_METHODS: ReadonlySet<string> = new Set([
 export const RELAY_PAIRED_ALLOWED_METHODS: ReadonlySet<string> = new Set([
   SECOND_FACTOR_VERIFY_METHOD,
   'status.get',
+  // Why: the link's ticket is exchanged once the code passed; exact name, never a pairing. prefix.
+  EXCHANGE_PAIRING_TICKET_METHOD,
   ...RELAY_PAIRED_DESKTOP_READ_METHODS
 ])
 
