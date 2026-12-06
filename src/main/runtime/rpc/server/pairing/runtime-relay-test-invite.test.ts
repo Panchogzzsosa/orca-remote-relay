@@ -84,6 +84,22 @@ it('mints no relay access link while remote access is off, and returns the direc
   expect(off.bind).not.toHaveBeenCalled()
 })
 
+it('a turn-off during the mint retains the minted binding and never binds it', async () => {
+  vi.stubEnv('ORCA_TEST_RUNTIME_RELAY_PAIRING', '1')
+  vi.useFakeTimers({ now: NOW })
+  let on = true
+  const racing = host(() => {
+    on = false
+    return Promise.resolve({ relay, binding })
+  })
+  racing.remoteAccessEnabled = () => on
+  const result = await withTestRelayInvite(offer, racing)
+  expect(result).toMatchObject({ available: false, reason: 'relay_mint_failed' })
+  expect('relayAccessLink' in result).toBe(false)
+  expect(racing.bind).not.toHaveBeenCalled()
+  expect(racing.retain).toHaveBeenCalledWith('device-1', binding)
+})
+
 it('adds a bound Relay invite, and says so when minting or binding it fails', async () => {
   vi.stubEnv('ORCA_TEST_RUNTIME_RELAY_PAIRING', '1')
   vi.useFakeTimers({ now: NOW })

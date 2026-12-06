@@ -33,7 +33,7 @@ export type RemoteAccessControlDeps = {
   log?: (line: string) => void
 }
 
-// A mint that passed the gate just before turn-off can bind after a pass lists the grants.
+// Later passes catch relay grants a revoke exposes (a cascade); a racing mint is closed by its post-mint gate check.
 const REVOKE_PASSES = 3
 
 /** R15b1: the "Allow remote access" flag, its turn-on gates and its turn-off revoke. */
@@ -183,25 +183,21 @@ export class RemoteAccessControl {
     let revoked = 0
     let failed = 0
     for (const grant of relayGrants) {
-      // An earlier revoke in this pass may have cascaded to this row already.
-      if (!this.stillListed(grant.deviceId)) {
-        continue
-      }
       if (this.deps.grants.revoke(grant.deviceId)) {
         revoked += 1
-      } else {
+      } else if (!this.gone(grant.deviceId)) {
         failed += 1
       }
     }
     return { revoked, failed }
   }
 
-  private stillListed(deviceId: string): boolean {
+  // A refused revoke whose row is no longer listed went with an earlier revoke's cascade.
+  private gone(deviceId: string): boolean {
     try {
-      return this.deps.grants.list().some((d) => d.deviceId === deviceId)
+      return !this.deps.grants.list().some((d) => d.deviceId === deviceId)
     } catch {
-      // Unknown: let the revoke itself report.
-      return true
+      return false
     }
   }
 
