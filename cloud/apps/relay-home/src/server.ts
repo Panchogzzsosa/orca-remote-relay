@@ -14,7 +14,7 @@ import {
 import { RELAY_PROTOCOL_LIMITS } from '@orca-cloud/relay-contract/protocol-limits'
 import { RelayHostIdSchema } from '@orca-cloud/relay-contract'
 import { Hono } from 'hono'
-import { WebSocketServer } from 'ws'
+import { WebSocketServer, type WebSocket } from 'ws'
 import { runClientConnect } from './client-connect.js'
 import { closeControlSocket } from './control-frame.js'
 import type { HomeRelayConfig } from './config.js'
@@ -101,17 +101,32 @@ export function createHomeRelayServer(args: {
   }
 
   server.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+    // Node drops its own error handler from an upgraded socket. A reset before or during
+    // the upgrade (for example while the host bearer is verified) must not throw.
+    socket.on('error', () => socket.destroy())
     // First, so a flood cannot force JWKS fetches or store reads. An unknown peer
-    // address is refused. Behind a proxy every client shares its address. Only the path
-    // is read before this, to pick the data-leg limiter or the pre-auth one.
+    // address is refused. Behind a proxy every client shares its address. The limiter is
+    // picked by a plain prefix test on the raw target (R5b-10): nothing is parsed yet.
     const ip = request.socket.remoteAddress
-    const url = new URL(request.url ?? '/', 'http://relay.invalid')
-    const limiter = url.pathname.startsWith(HOST_DATA_PREFIX) ? dataLegIngress : ingress
+    const target = request.url ?? '/'
+    const queryAt = target.indexOf('?')
+    const rawPath = queryAt === -1 ? target : target.slice(0, queryAt)
+    const limiter = rawPath.startsWith(HOST_DATA_PREFIX) ? dataLegIngress : ingress
     if (ip === undefined || !limiter.allow(ip, now())) {
       rejectUpgrade(socket, 429, 'Too Many Requests')
       return
     }
-    if (url.search) {
+    let url: URL
+    try {
+      url = new URL(target, 'http://relay.invalid')
+    } catch {
+      // The target is never logged.
+      rejectUpgrade(socket, 400, 'Bad Request')
+      return
+    }
+    // The path routed on must be the path the limiter judged. A dot segment or an
+    // absolute-form target would otherwise reach another route on the data-leg budget.
+    if (url.search || queryAt !== -1 || url.pathname !== rawPath) {
       rejectUpgrade(socket, 400, 'Bad Request')
       return
     }
@@ -133,6 +148,7 @@ export function createHomeRelayServer(args: {
       }
       const headerBearer = decodeRelayPhoneAuthHeader(firstHeader(request.headers.authorization))
       clients.handleUpgrade(request, socket, head, (webSocket) => {
+        guardSocketErrors(webSocket, 'client', args.log)
         runClientConnect(webSocket, relayHostId.data, headerBearer, deps)
       })
       return
@@ -155,6 +171,7 @@ export function createHomeRelayServer(args: {
           return
         }
         hosts.handleUpgrade(request, socket, head, (webSocket) => {
+          guardSocketErrors(webSocket, 'host', args.log)
           runHostControl(webSocket, identity, deps)
         })
       },
@@ -217,6 +234,7 @@ export function createHomeRelayServer(args: {
     }
     socket.once('close', abandon)
     hostData.handleUpgrade(request, socket, head, (dataLeg) => {
+      guardSocketErrors(dataLeg, 'host-data', args.log)
       socket.off('close', abandon)
       if (claimed.client.readyState !== claimed.client.OPEN) {
         closeControlSocket(dataLeg, RELAY_CLOSE_CODE.PEER_DROPPED, 'client left')
@@ -254,6 +272,16 @@ export function createHomeRelayServer(args: {
       return (server.address() as AddressInfo).port
     }
   }
+}
+
+// ws emits 'error' for a malformed frame (bad mask, opcode, UTF-8, size) and then
+// closes the socket itself. Without a listener the emit would throw and end the
+// process. Same guard as production (relay-server.ts guardSocketErrors). The message is
+// not logged: logs carry relayHostId and kind only.
+function guardSocketErrors(socket: WebSocket, kind: string, log: (line: string) => void): void {
+  socket.on('error', () => {
+    log(`relay-home: socket-error relayHostId=- kind=${kind}`)
+  })
 }
 
 function firstHeader(value: string | string[] | undefined): string | undefined {

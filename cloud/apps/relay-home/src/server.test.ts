@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
+import { connect as tcpConnect, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -134,6 +135,43 @@ function strip(frame: Record<string, unknown>, type: string): Record<string, unk
   expect(actual).toBe(type)
   return rest
 }
+
+// A hand-written upgrade over raw TCP, for targets and frames a WebSocket client would
+// never send. Resolves with the status line once the response head arrives.
+async function rawUpgrade(
+  port: number,
+  target: string,
+  headers: Record<string, string> = {}
+): Promise<{ socket: Socket; status: number; ended: Promise<void> }> {
+  const socket = tcpConnect(port, '127.0.0.1')
+  socket.on('error', () => {})
+  const ended = new Promise<void>((resolve) => socket.once('close', () => resolve()))
+  await new Promise<void>((resolve) => socket.once('connect', () => resolve()))
+  const extra = Object.entries(headers)
+    .map(([name, value]) => `${name}: ${value}\r\n`)
+    .join('')
+  socket.write(
+    `GET ${target} HTTP/1.1\r\nHost: relay.test\r\nUpgrade: websocket\r\n` +
+      'Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n' +
+      `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\n${extra}\r\n`
+  )
+  let head = ''
+  const status = await new Promise<number>((resolve, reject) => {
+    const onData = (chunk: Buffer): void => {
+      head += chunk.toString('latin1')
+      if (head.includes('\r\n\r\n')) {
+        socket.off('data', onData)
+        resolve(Number(head.slice(9, 12)))
+      }
+    }
+    socket.on('data', onData)
+    socket.once('close', () => reject(new Error('closed before a response')))
+  })
+  return { socket, status, ended }
+}
+
+// An unmasked client-to-server text frame: ws's receiver rejects it as a protocol error.
+const UNMASKED_FRAME = Buffer.from([0x81, 0x02, 0x68, 0x69])
 
 // The desktop's side of the challenge (relay-host-proof.ts): open the box, check the
 // transcript binds this relay and identity, and HMAC the transcript with the secret.
@@ -1051,6 +1089,21 @@ describe('home relay server', () => {
         expect(leg.upgradeStatus).toBe(401)
       })
 
+      it('survives a malformed frame on an attached data leg', async () => {
+        const { client, opened, generation } = await admitted()
+        const leg = await rawUpgrade(
+          server.port(),
+          `/v1/host/data/${opened.connId}`,
+          dataLegHeaders(opened.connTicket, generation)
+        )
+        expect(leg.status).toBe(101)
+        expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
+        leg.socket.write(UNMASKED_FRAME)
+        await leg.ended
+        expect((await client.close()).code).toBe(RELAY_CLOSE_CODE.PEER_DROPPED)
+        expect((await fetch(`http://${base()}/healthz`)).status).toBe(200)
+      })
+
       it('refuses a data leg for a client that already left', async () => {
         const { client, opened, generation } = await admitted()
         client.socket.close()
@@ -1139,7 +1192,12 @@ describe('home relay server', () => {
 })
 
 describe('home relay ingress limit', () => {
-  async function withServer(run: (port: number) => Promise<void>): Promise<void> {
+  async function withServer(
+    run: (port: number) => Promise<void>,
+    verifyIdentity: (token: string) => Promise<OrcaIdentity> = async () => {
+      throw new OrcaIdentityError()
+    }
+  ): Promise<void> {
     const dir = mkdtempSync(join(tmpdir(), 'relay-home-ingress-'))
     const store = new HomeRelayCredentialStore(join(dir, 'relay.sqlite'))
     const server = createHomeRelayServer({
@@ -1152,9 +1210,7 @@ describe('home relay ingress limit', () => {
         orcaAudience: 'orca-home-relay'
       },
       store,
-      verifyIdentity: async () => {
-        throw new OrcaIdentityError()
-      },
+      verifyIdentity,
       log: () => {}
     })
     await server.listen()
@@ -1254,5 +1310,97 @@ describe('home relay ingress limit', () => {
       store.close()
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  describe('malformed input (R5b-10)', () => {
+    it('answers an unparseable upgrade target with 400 and keeps serving', async () => {
+      await withServer(async (port) => {
+        const bad = await rawUpgrade(port, 'http://[')
+        expect(bad.status).toBe(400)
+        await bad.ended
+        const client = new Peer(new WebSocket(`ws://127.0.0.1:${port}/v1/connect/AAAAAAAAAAAAAAAA`))
+        await client.until(() => client.socket.readyState === WebSocket.OPEN, 'client open')
+        client.socket.terminate()
+      })
+    })
+
+    it('runs the limiter before parsing: the 31st malformed target gets 429', async () => {
+      await withServer(async (port) => {
+        const limit = RELAY_ADMISSION_BUDGETS.maxPreAuthAttemptsPerSourcePerMinute
+        for (let i = 0; i < limit; i++) {
+          expect((await rawUpgrade(port, 'http://[')).status).toBe(400)
+        }
+        expect((await rawUpgrade(port, 'http://[')).status).toBe(429)
+      })
+    })
+
+    it('refuses a target that normalizes to another route, so data-leg budget never reaches it', async () => {
+      await withServer(async (port) => {
+        for (const target of [
+          '/v1/host/data/../../connect/AAAAAAAAAAAAAAAA',
+          '/v1/host/data/%2e%2e/%2e%2e/connect/AAAAAAAAAAAAAAAA',
+          'http://relay.test/v1/connect/AAAAAAAAAAAAAAAA',
+          '/v1/connect/AAAAAAAAAAAAAAAA?x=1'
+        ]) {
+          expect((await rawUpgrade(port, target)).status).toBe(400)
+        }
+      })
+    })
+
+    it('survives a malformed frame on a client socket', async () => {
+      await withServer(async (port) => {
+        const client = await rawUpgrade(port, '/v1/connect/AAAAAAAAAAAAAAAA')
+        expect(client.status).toBe(101)
+        client.socket.write(UNMASKED_FRAME)
+        await client.ended
+        expect((await fetch(`http://127.0.0.1:${port}/healthz`)).status).toBe(200)
+      })
+    })
+
+    it('survives a malformed frame on a host control socket', async () => {
+      await withServer(
+        async (port) => {
+          const host = await rawUpgrade(port, '/v1/host/control', {
+            authorization: `Bearer ${GOOD_TOKEN}`
+          })
+          expect(host.status).toBe(101)
+          host.socket.write(UNMASKED_FRAME)
+          await host.ended
+          expect((await fetch(`http://127.0.0.1:${port}/healthz`)).status).toBe(200)
+        },
+        async () => IDENTITY
+      )
+    })
+
+    it('survives a TCP reset while the host bearer is being verified', async () => {
+      let verifying: () => void = () => {}
+      const started = new Promise<void>((resolve) => {
+        verifying = resolve
+      })
+      await withServer(
+        async (port) => {
+          const socket = tcpConnect(port, '127.0.0.1')
+          socket.on('error', () => {})
+          await new Promise<void>((resolve) => socket.once('connect', () => resolve()))
+          socket.write(
+            'GET /v1/host/control HTTP/1.1\r\nHost: relay.test\r\nUpgrade: websocket\r\n' +
+              'Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n' +
+              `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\n` +
+              `authorization: Bearer ${GOOD_TOKEN}\r\n\r\n`
+          )
+          await started
+          socket.resetAndDestroy()
+          // Let the reset land while verification is still pending, then let it finish.
+          await new Promise((resolve) => setTimeout(resolve, 100))
+          expect((await fetch(`http://127.0.0.1:${port}/healthz`)).status).toBe(200)
+        },
+        () => {
+          verifying()
+          return new Promise((_resolve, reject) =>
+            setTimeout(() => reject(new OrcaIdentityError()), 200)
+          )
+        }
+      )
+    })
   })
 })
