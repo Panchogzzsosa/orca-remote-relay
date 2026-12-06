@@ -1,3 +1,4 @@
+import { inspect } from 'node:util'
 import * as jose from 'jose'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { createOrcaJwks, OrcaIdentityError, verifyOrcaAccessToken } from './orca-identity.js'
@@ -48,6 +49,9 @@ async function expectRefused(token: string, opts: { getKey?: jose.JWTVerifyGetKe
   expect(error).toBeInstanceOf(OrcaIdentityError)
   expect((error as OrcaIdentityError).message).toBe('orca identity token refused')
   expect((error as OrcaIdentityError).message).not.toContain(token)
+  const inspected = inspect(error, { depth: Infinity, showHidden: true })
+  expect(inspected).not.toContain(token)
+  expect(inspected).not.toContain('user-123')
 }
 
 describe('verifyOrcaAccessToken', () => {
@@ -85,6 +89,10 @@ describe('verifyOrcaAccessToken', () => {
 
   it('refuses a token without sub even when the signature is valid', async () => {
     await expectRefused(await sign(signingKey.privateKey, { sub: null }))
+  })
+
+  it('refuses a token whose sub is an empty string', async () => {
+    await expectRefused(await sign(signingKey.privateKey, { sub: '' }))
   })
 
   it('refuses a token without exp even when the signature is valid', async () => {
@@ -127,10 +135,12 @@ describe('createOrcaJwks', () => {
   })
 
   it('throws for an http URL', () => {
-    expect(() => createOrcaJwks('http://login.example.com/.well-known/jwks.json')).toThrow()
+    expect(() => createOrcaJwks('http://login.example.com/.well-known/jwks.json')).toThrow(
+      'orca jwks url must be an https url'
+    )
   })
 
   it('throws for an unparseable URL', () => {
-    expect(() => createOrcaJwks('not a url')).toThrow()
+    expect(() => createOrcaJwks('not a url')).toThrow('orca jwks url must be an https url')
   })
 })

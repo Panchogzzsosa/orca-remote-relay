@@ -45,7 +45,12 @@ describe('loadHomeRelayConfig', () => {
   })
 
   it('rejects a non-https Orca JWKS URL', () => {
-    for (const value of ['http://orca.example.com/.well-known/jwks.json', 'not a url']) {
+    for (const value of [
+      'http://orca.example.com/.well-known/jwks.json',
+      'https://user:pass@orca.example.com/.well-known/jwks.json',
+      'https://user@orca.example.com/.well-known/jwks.json',
+      'not a url'
+    ]) {
       expect(() =>
         loadHomeRelayConfig({ ...baseEnv, ORCA_HOME_RELAY_ORCA_JWKS_URL: value })
       ).toThrow()

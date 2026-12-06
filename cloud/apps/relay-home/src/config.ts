@@ -15,12 +15,13 @@ const httpsOrigin = z.string().refine(
 const httpsUrl = z.string().refine(
   (value) => {
     try {
-      return new URL(value).protocol === 'https:'
+      const url = new URL(value)
+      return url.protocol === 'https:' && url.username === '' && url.password === ''
     } catch {
       return false
     }
   },
-  { message: 'must be an https url' }
+  { message: 'must be an https url without credentials' }
 )
 
 const envSchema = z.object({

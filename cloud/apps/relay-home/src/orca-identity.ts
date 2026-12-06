@@ -7,10 +7,10 @@ const ALLOWED_ALGORITHMS = ['ES256']
 const REFUSED_MESSAGE = 'orca identity token refused'
 
 export class OrcaIdentityError extends Error {
-  constructor(cause?: unknown) {
-    // Why: the message is fixed so neither the token, its claims, nor jose's
-    // diagnostic text can leak through error reporting.
-    super(REFUSED_MESSAGE, cause === undefined ? undefined : { cause })
+  constructor() {
+    // Why: the message is fixed and no cause is kept. jose's claim errors carry the
+    // decoded payload, so attaching them would let a logged error leak token claims.
+    super(REFUSED_MESSAGE)
     this.name = 'OrcaIdentityError'
   }
 }
@@ -43,8 +43,8 @@ export async function verifyOrcaAccessToken(args: {
       requiredClaims: ['exp', 'sub']
     })
     sub = payload.sub
-  } catch (error) {
-    throw new OrcaIdentityError(error)
+  } catch {
+    throw new OrcaIdentityError()
   }
   if (typeof sub !== 'string' || sub.length === 0) {
     throw new OrcaIdentityError()
