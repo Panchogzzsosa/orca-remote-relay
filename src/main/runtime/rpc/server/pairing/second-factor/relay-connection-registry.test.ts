@@ -43,11 +43,14 @@ const relayDevice = (deviceId: string) => ({
 })
 
 /** A slot and a registry wired as in production: the registry reads the slot's verifications. */
-function enrolledHost(verifiedDevices: EnrollmentRecord['verifiedDevices'] = {}) {
+function enrolledHost(
+  verifiedDevices: EnrollmentRecord['verifiedDevices'] = {},
+  lockout: EnrollmentRecord['lockout'] = { consecutiveFailures: 0, lockedUntilMs: null }
+) {
   let saved: EnrollmentRecord = {
     seedBase32: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
     backupCodeHashes: [],
-    lockout: { consecutiveFailures: 0, lockedUntilMs: null },
+    lockout,
     verifiedDevices
   }
   const store: EnrollmentRecordStore = {
@@ -154,6 +157,25 @@ describe('relay connection registry', () => {
       RELAY_CONNECTION_CLOSE_CODE,
       'second-factor-expired'
     )
+  })
+
+  it('closes sockets that registered before a record that loads already locked', async () => {
+    const events: string[] = []
+    const { slot, registry } = enrolledHost(
+      {},
+      { consecutiveFailures: 5, lockedUntilMs: Date.now() + 60_000 }
+    )
+    const socket = fakeSocket(events)
+    trackRelaySocket(relayDevice('linux-1'), relaySocketMeta(socket), OWNER, registry)
+    expect(slot.current()).toBeNull()
+
+    const reply = await slot.verify('linux-9', 'wrong-backup-code')
+    events.push('reply')
+    expect(reply).toEqual({ ok: false, reason: 'locked' })
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(events).toEqual(['reply', 'close'])
+    expect(socket.close).toHaveBeenCalledExactlyOnceWith(RELAY_CONNECTION_CLOSE_CODE, 'locked')
   })
 
   it('arms expiry for a socket that registered before the record loaded', async () => {

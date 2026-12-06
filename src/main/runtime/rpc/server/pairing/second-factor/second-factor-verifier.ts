@@ -75,6 +75,14 @@ export class SecondFactorEnrollmentSlot {
     return attempt
   }
 
+  /** D7: the lock is per enrollment, so every relay connection closes, after this reply is sent. */
+  private closeRelayConnectionsAfterReply(): void {
+    const connections = this.connections
+    if (connections) {
+      setImmediate(() => connections.closeAll('locked'))
+    }
+  }
+
   private async verifyNow(deviceId: string, code: string): Promise<SecondFactorVerifyResult> {
     const store = this.store
     const answer = (
@@ -101,6 +109,10 @@ export class SecondFactorEnrollmentSlot {
       // Read from disk, so the slot may hold it without running ahead.
       this.record = record
       this.connections?.armMissingExpiries()
+      // D7: sockets that authenticated before a lock recorded on disk close as the lock does.
+      if (isLocked(record.lockout, this.nowMs())) {
+        this.closeRelayConnectionsAfterReply()
+      }
     }
     const nowMs = this.nowMs()
     if (isLocked(record.lockout, nowMs)) {
@@ -150,10 +162,8 @@ export class SecondFactorEnrollmentSlot {
       } catch {
         this.log(`[runtime] second-factor verify failure not saved for device ${deviceId}`)
       }
-      const connections = this.connections
-      if (nowLocked && connections) {
-        // D7: the lock is per enrollment, so every relay connection closes, after this reply is sent.
-        setImmediate(() => connections.closeAll('locked'))
+      if (nowLocked) {
+        this.closeRelayConnectionsAfterReply()
       }
       return nowLocked
         ? answer({ ok: false, reason: 'locked' }, outcome)
