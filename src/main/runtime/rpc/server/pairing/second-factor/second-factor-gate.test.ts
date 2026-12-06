@@ -21,7 +21,7 @@ import { totpCodeAt } from './totp-code'
 import { mintBackupCodes } from './backup-codes'
 import { LOCKOUT_MS } from './totp-attempt-lockout'
 import type { EnrollmentRecord } from './second-factor-enrollment-store'
-import { gateRelayRuntimeCall, REVERIFY_MS } from './second-factor-gate'
+import { gateRelayRuntimeCall, refuseRelayPairedCall, REVERIFY_MS } from './second-factor-gate'
 import {
   SecondFactorEnrollmentSlot,
   secondFactorEnrollment,
@@ -160,10 +160,9 @@ describe('gateRelayRuntimeCall', () => {
       lockout: { consecutiveFailures: 5, lockedUntilMs: NOW_MS + LOCKOUT_MS },
       verifiedDevices: { [DEVICE]: { lastVerifiedMs: NOW_MS, lastAcceptedStep: 1 } }
     })
-    for (const method of ['terminal.create', 'secondFactor.verify']) {
-      expect(
-        gateRelayRuntimeCall({ deviceId: DEVICE, method, record: locked, nowMs: NOW_MS })
-      ).toEqual({ allowed: false, reason: 'locked' })
+    const stamp = { relayPaired: true, framing: 'v2', relayDeviceId: DEVICE } as const
+    for (const method of ['terminal.create', 'secondFactor.verify', 'status.get']) {
+      expect(refuseRelayPairedCall(stamp, { method }, locked, NOW_MS)?.[0]).toBe('locked')
     }
     const { slot, store } = slotWith(locked)
     expect(await slot.verify(DEVICE, codeAt(NOW_MS))).toEqual({ ok: false, reason: 'locked' })
@@ -221,13 +220,13 @@ describe('secondFactor.verify', () => {
     expect(await slot.verify(DEVICE, wrong)).toEqual({ ok: false, reason: 'locked' })
     expect(await slot.verify(DEVICE, right)).toEqual({ ok: false, reason: 'locked' })
     expect(
-      gateRelayRuntimeCall({
-        deviceId: DEVICE,
-        method: 'terminal.create',
-        record: slot.current(),
-        nowMs: NOW_MS
-      })
-    ).toEqual({ allowed: false, reason: 'locked' })
+      refuseRelayPairedCall(
+        { relayPaired: true, framing: 'v2', relayDeviceId: DEVICE },
+        { method: 'terminal.create' },
+        slot.current(),
+        NOW_MS
+      )?.[0]
+    ).toBe('locked')
   })
 
   it(
@@ -388,6 +387,18 @@ describe('the websocket path for a relay-paired device', () => {
       }
     )
     expect(relayRuntimeClientCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses an unverified device a forwarded status.get, and forwards nothing', async () => {
+    const { registry, forward, call } = desktop()
+    const laptop = registry.addDevice('Laptop', 'runtime')
+    const v2Relay = { over: 'relay', framing: 'v2' } as const
+    expect(await call(laptop, 'status.get', v2Relay, { executionHost: OWN_WSL })).toMatchObject({
+      ok: false,
+      error: { code: 'second-factor-required' }
+    })
+    expect(relayRuntimeClientCall).not.toHaveBeenCalled()
+    expect(forward).not.toHaveBeenCalled()
   })
 
   it('refuses a direct device sending secondFactor.verify to another host, before relaying', async () => {

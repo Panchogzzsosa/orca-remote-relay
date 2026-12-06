@@ -3,12 +3,13 @@
 import '../dispatch/testing/unused-default-rpc-methods.test-fixture'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OrcaRuntimeService } from '../../orca-runtime'
-import { defineMethod } from '../core'
+import { defineMethod, defineStreamingMethod, type RpcResponse } from '../core'
 import { RpcDispatcher } from '../dispatcher'
 import type { RpcCallerScope } from './rpc-caller-scope'
 import type { RpcMethodPermission } from './rpc-method-permission'
 import {
   refuseRelayPairedCall,
+  refuseRelaySocketCall,
   relayStampOf
 } from '../server/pairing/second-factor/second-factor-gate'
 import { secondFactorEnrollment } from '../server/pairing/second-factor/second-factor-verifier'
@@ -21,6 +22,14 @@ const SEED_BASE32 = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
 const SEED = Buffer.from('12345678901234567890', 'ascii')
 const DEVICE = 'device-relay-1'
 const NOW_MS = 1_800_000_000_000
+const DESKTOP_READS = [
+  'session.tabs.list',
+  'session.tabs.listAll',
+  'session.tabs.subscribe',
+  'session.tabs.subscribeAll',
+  'repo.list',
+  'layout.subscribe'
+]
 
 function record(overrides: Partial<EnrollmentRecord> = {}): EnrollmentRecord {
   return {
@@ -49,6 +58,15 @@ function dispatcher() {
       stub('host.platform', 'workspace'),
       stub('host.restartStub', 'host-admin'),
       stub('terminal.create', 'workspace'),
+      stub('worktree.list', 'workspace'),
+      ...DESKTOP_READS.map((name) => stub(name, 'workspace')),
+      defineStreamingMethod({
+        name: 'terminal.streamStub',
+        permission: 'workspace',
+        share: 'not-shared',
+        params: null,
+        handler: async (_params, _context, emit) => emit({ streamed: true })
+      }),
       stub('status.get', 'workspace'),
       stub('secondFactor.verify', 'workspace'),
       stub('pairing.getEndpoints', 'pairing-admin'),
@@ -65,7 +83,9 @@ const TEST_SWITCH_SCOPE: RpcCallerScope = {
   relayCredentialSelf: true
 }
 
-function relaySocket(): Pick<AuthenticatedMobileSocket, 'transport' | 'transcriptHashB64'> {
+type StampedSocket = Pick<AuthenticatedMobileSocket, 'transport' | 'transcriptHashB64'>
+
+function relaySocket(): StampedSocket {
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: relayStampOf reads only the transport kind and the transcript hash.
   return {
     transport: {
@@ -76,7 +96,15 @@ function relaySocket(): Pick<AuthenticatedMobileSocket, 'transport' | 'transcrip
       credentialKind: 'resume'
     },
     transcriptHashB64: 'transcript'
-  } as unknown as Pick<AuthenticatedMobileSocket, 'transport' | 'transcriptHashB64'>
+  } as unknown as StampedSocket
+}
+
+function directSocket(): StampedSocket {
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: relayStampOf reads only the transport kind and the transcript hash.
+  return {
+    transport: { transport: 'direct' },
+    transcriptHashB64: 'transcript'
+  } as unknown as StampedSocket
 }
 
 // The stamp the socket entry computes for a runtime device that connected over Relay.
@@ -85,8 +113,12 @@ const RELAY_STAMP = relayStampOf(
   relaySocket()
 )
 
-async function dispatch(method: string, options: Parameters<RpcDispatcher['dispatch']>[1]) {
-  return dispatcher().dispatch({ id: `${method}-1`, authToken: '', method }, options)
+async function dispatch(
+  method: string,
+  options: Parameters<RpcDispatcher['dispatch']>[1],
+  params?: unknown
+) {
+  return dispatcher().dispatch({ id: `${method}-1`, authToken: '', method, params }, options)
 }
 
 async function verifyDevice() {
@@ -153,9 +185,77 @@ describe('relay-paired runtime scope', () => {
   })
 
   it('still allows a direct-paired runtime caller a host-admin method', async () => {
+    const stamp = relayStampOf(
+      { deviceId: DEVICE, scope: 'runtime', relayBinding: undefined },
+      directSocket()
+    )
+    expect(stamp).toEqual({})
     expect(
-      await dispatch('host.restartStub', { callerScope: RUNTIME_SCOPE, pairedDeviceId: DEVICE })
+      await dispatch('host.restartStub', {
+        callerScope: RUNTIME_SCOPE,
+        pairedDeviceId: DEVICE,
+        ...stamp
+      })
     ).toMatchObject({ ok: true, result: { ran: 'host.restartStub' } })
+  })
+
+  it('allows a verified relay-paired caller a worktree method', async () => {
+    await verifyDevice()
+    expect(await dispatch('worktree.list', relayOptions())).toMatchObject({ ok: true })
+  })
+
+  it('refuses names that only resemble an allowed prefix', () => {
+    for (const method of ['terminal', 'xterminal.create', 'Terminal.create']) {
+      expect(refuseRelayPairedCall(RELAY_STAMP, { method }, record(), NOW_MS)?.[0]).toBe(
+        'forbidden'
+      )
+    }
+  })
+
+  it.each(DESKTOP_READS)('refuses %s before verification and allows it after', async (method) => {
+    expect(await dispatch(method, relayOptions())).toMatchObject({
+      ok: false,
+      error: { code: 'second-factor-required' }
+    })
+    await verifyDevice()
+    expect(await dispatch(method, relayOptions())).toMatchObject({ ok: true })
+  })
+
+  it("refuses a session read of another person's list", async () => {
+    await verifyDevice()
+    for (const method of ['session.tabs.list', 'session.tabs.subscribe']) {
+      expect(
+        await dispatch(method, relayOptions(), { worktree: 'id:w', person: 'owner' })
+      ).toMatchObject({ ok: false, error: { code: 'forbidden' } })
+    }
+  })
+
+  it('refuses an unverified relay-paired streaming call', async () => {
+    const replies: RpcResponse[] = []
+    await dispatcher().dispatchStreamingObjects(
+      { id: 's1', authToken: '', method: 'terminal.streamStub' },
+      (response) => void replies.push(response),
+      relayOptions()
+    )
+    expect(replies).toEqual([
+      expect.objectContaining({
+        ok: false,
+        error: expect.objectContaining({ code: 'second-factor-required' })
+      })
+    ])
+  })
+
+  it('refuses an unverified relay-paired call at the socket entry', () => {
+    const device = { deviceId: DEVICE, scope: 'runtime', relayBinding: undefined } as const
+    expect(refuseRelaySocketCall(device, relaySocket(), { method: 'terminal.create' })?.[0]).toBe(
+      'second-factor-required'
+    )
+  })
+
+  it('does not gate a phone, even over Relay', () => {
+    const phone = { deviceId: DEVICE, scope: 'mobile', relayBinding: undefined } as const
+    expect(relayStampOf(phone, relaySocket())).toEqual({})
+    expect(refuseRelaySocketCall(phone, relaySocket(), { method: 'terminal.create' })).toBeNull()
   })
 
   it('lets an unverified relay-paired caller reach status.get and secondFactor.verify only', async () => {

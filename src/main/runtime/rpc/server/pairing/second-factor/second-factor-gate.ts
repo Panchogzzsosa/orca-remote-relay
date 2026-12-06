@@ -19,38 +19,66 @@ export type RelayStamp = {
 // D5 option 1, default deny: a relay-paired runtime device calls only these, never pairing-admin.
 export const RELAY_PAIRED_ALLOWED_METHOD_PREFIXES = ['terminal.', 'worktree.'] as const
 
-// Why: the client's handshake, ping and identity check (status.get) run before the code prompt.
-// The capability update only records a phone socket's own capabilities; a runtime device's throws.
+// Why: the client's handshake, ping and identity check run before the code prompt.
 export const RELAY_PAIRED_PRE_VERIFICATION_METHODS: ReadonlySet<string> = new Set([
   SECOND_FACTOR_VERIFY_METHOD,
+  'status.get'
+])
+
+// Read-only lists the desktop UI draws its workspaces and terminal tabs from (R11-10).
+const RELAY_PAIRED_DESKTOP_READ_METHODS = [
+  'session.tabs.list',
+  'session.tabs.listAll',
+  'session.tabs.subscribe',
+  'session.tabs.subscribeAll',
+  'repo.list',
+  'layout.subscribe'
+] as const
+
+// Why: `person` reads another person's list on this host, which a relay device never does.
+const PERSON_VIEW_METHODS: ReadonlySet<string> = new Set([
+  'session.tabs.list',
+  'session.tabs.subscribe'
+])
+
+export const RELAY_PAIRED_ALLOWED_METHODS: ReadonlySet<string> = new Set([
+  SECOND_FACTOR_VERIFY_METHOD,
   'status.get',
-  'runtime.clientCapabilities.update'
+  ...RELAY_PAIRED_DESKTOP_READ_METHODS
 ])
 
 export function isRelayPairedMethodAllowed(method: string): boolean {
   return (
-    RELAY_PAIRED_PRE_VERIFICATION_METHODS.has(method) ||
+    RELAY_PAIRED_ALLOWED_METHODS.has(method) ||
     RELAY_PAIRED_ALLOWED_METHOD_PREFIXES.some((prefix) => method.startsWith(prefix))
+  )
+}
+
+function readsAnotherPerson(call: { method: string; params?: unknown }): boolean {
+  return (
+    PERSON_VIEW_METHODS.has(call.method) &&
+    typeof call.params === 'object' &&
+    call.params !== null &&
+    Object.hasOwn(call.params, 'person')
   )
 }
 
 export type RelayGateVerdict =
   | { allowed: true }
-  | { allowed: false; reason: 'second-factor-required' | 'locked' }
+  | { allowed: false; reason: 'second-factor-required' }
 
-// Why: a null record means nothing is enrolled or loaded yet, so every relay call is refused.
+/** Verification only: refuseRelayPairedCall checks the lock and the allowlist first. A null record
+ *  means nothing is enrolled or loaded yet, so every gated call is refused. */
 export function gateRelayRuntimeCall(args: {
   deviceId: string
   method: string
+  /** A call naming another host is verified whatever its method (R11-11). */
+  forwarded?: boolean
   record: EnrollmentRecord | null
   nowMs: number
 }): RelayGateVerdict {
   const { record, nowMs } = args
-  // One lockout per enrollment: a lock refuses every relay device and every method, verify included.
-  if (record && isLocked(record.lockout, nowMs)) {
-    return { allowed: false, reason: 'locked' }
-  }
-  if (RELAY_PAIRED_PRE_VERIFICATION_METHODS.has(args.method)) {
+  if (!args.forwarded && RELAY_PAIRED_PRE_VERIFICATION_METHODS.has(args.method)) {
     return { allowed: true }
   }
   const verified =
@@ -82,16 +110,12 @@ export function relayStampOf(
   }
 }
 
-function lockedRefusal(): [code: string, message: string] {
-  return ['locked', 'Too many wrong codes; remote access is locked for a while']
-}
-
 /** Every refusal before admission, in order: a verify sent to another host (any caller), then for a
  *  relay-paired caller legacy framing, the lock, the allowlist and the verification. Both entries
  *  run this before the caller scope, so relayCredentialSelf is never reached for such a caller. */
 export function refuseRelayPairedCall(
   stamp: RelayStamp,
-  call: { method: string; executionHost?: unknown },
+  call: { method: string; executionHost?: unknown; params?: unknown },
   record: EnrollmentRecord | null = secondFactorEnrollment.current(),
   nowMs: number = Date.now()
 ): [code: string, message: string] | null {
@@ -106,10 +130,11 @@ export function refuseRelayPairedCall(
   if (stamp.framing !== 'v2') {
     return ['forbidden', 'Relay-paired devices must connect with v2 end-to-end encryption']
   }
+  // One lockout per enrollment: a lock refuses every relay device and every method, verify included.
   if (record && isLocked(record.lockout, nowMs)) {
-    return lockedRefusal()
+    return ['locked', 'Too many wrong codes; remote access is locked for a while']
   }
-  if (!isRelayPairedMethodAllowed(call.method)) {
+  if (!isRelayPairedMethodAllowed(call.method) || readsAnotherPerson(call)) {
     return ['forbidden', `Method '${call.method}' is not available to a device paired over Relay`]
   }
   const verdict =
@@ -118,14 +143,12 @@ export function refuseRelayPairedCall(
       : gateRelayRuntimeCall({
           deviceId: stamp.relayDeviceId,
           method: call.method,
+          forwarded: call.executionHost !== undefined,
           record,
           nowMs
         })
-  if (verdict.allowed) {
-    return null
-  }
-  return verdict.reason === 'locked'
-    ? lockedRefusal()
+  return verdict.allowed
+    ? null
     : ['second-factor-required', 'Enter the code from your authenticator app to continue']
 }
 
@@ -133,7 +156,7 @@ export function refuseRelayPairedCall(
 export function refuseRelaySocketCall(
   device: Pick<DeviceEntry, 'deviceId' | 'scope' | 'relayBinding'>,
   socket: Pick<AuthenticatedMobileSocket, 'transport' | 'transcriptHashB64'> | undefined,
-  request: { method: string; executionHost?: unknown }
+  request: { method: string; executionHost?: unknown; params?: unknown }
 ): [code: string, message: string] | null {
   return refuseRelayPairedCall(relayStampOf(device, socket), request)
 }
