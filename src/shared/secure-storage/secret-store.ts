@@ -21,6 +21,8 @@ export type SecretStore = {
   describeSealing?(): SecretSealing
   /** True when the OS keychain is a test mock that seals with a fixed password. */
   mockKeychain?(): boolean
+  /** Linux only: the keyring backend chosen. Absent or null when the host cannot tell. */
+  selectedStorageBackend?(): string | null
 }
 
 /** Keep the installed store through vi.resetModules; a module-local slot would disappear from re-imported graphs. */

@@ -5,6 +5,8 @@ import {
 } from '../../../../shared/remote-runtime/control/remote-runtime-one-link'
 import type { RemoteRuntimeSharedControlConnection } from '../../../../shared/remote-runtime/control/remote-runtime-shared-control-connection'
 import type { RemoteRuntimeSharedControlConnectionOptions } from '../../../../shared/remote-runtime/control/remote-runtime-shared-control-types'
+import { getSecretStore, hasSecretStore } from '../../../../shared/secure-storage/secret-store'
+import { assertRelayCredentialStorable } from '../../../runtime/rpc/server/pairing/second-factor/linux-keyring'
 import { remoteRuntimeOneLinkAllowed } from './runtime-environment-one-link'
 import { onTeamCapabilitiesInvalidated } from '../../../orca-profiles/cloud-auth/active-team-capabilities'
 import type { AuthenticatedRuntimeChannelOpener } from '../../../../shared/remote-runtime/control/remote-runtime-authenticated-channel'
@@ -57,7 +59,16 @@ export function relayControlChannelOpener(
       ? { entry: () => undefined, save: () => {} }
       : {
           entry: () => entries.get(key) ?? runtimeRelayLinkEntry(connection) ?? undefined,
-          save: (entry) => void entries.set(key, entry)
+          save: (entry) => {
+            if (entry.resume || entry.pendingResume) {
+              assertRelayCredentialStorable({
+                platform: process.platform,
+                readBackend: () =>
+                  hasSecretStore() ? (getSecretStore().selectedStorageBackend?.() ?? null) : null
+              })
+            }
+            entries.set(key, entry)
+          }
         })
   return (clientCapabilities) => {
     const relay = relayRuntimeChannelOpener(connection, {

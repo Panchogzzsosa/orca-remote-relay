@@ -19,6 +19,10 @@ export class ElectronSecretStore implements SecretStore {
     return assessSecretProtection().gap
   }
 
+  selectedStorageBackend(): string | null {
+    return guardedSafeStorage.getSelectedStorageBackend()
+  }
+
   mockKeychain(): boolean {
     // Chromium's own switch table: every form it accepts (-, --, =value) is the one its keychain reads.
     return app.commandLine.hasSwitch('use-mock-keychain')

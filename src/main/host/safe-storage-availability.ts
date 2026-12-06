@@ -34,5 +34,13 @@ export const guardedSafeStorage = {
       throw new SafeStorageWithheldError(withheldReason)
     }
     return safeStorage.decryptString(cipher)
+  },
+  // Electron omits this at runtime outside Linux despite its type declaration.
+  getSelectedStorageBackend(): string | null {
+    const probe = (safeStorage as Partial<typeof safeStorage>).getSelectedStorageBackend
+    if (withheldReason !== null || typeof probe !== 'function') {
+      return null
+    }
+    return probe.call(safeStorage)
   }
 }
