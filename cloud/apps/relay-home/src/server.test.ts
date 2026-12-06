@@ -67,15 +67,18 @@ class Peer {
   readonly frames: Record<string, unknown>[] = []
   // Every message as received, JSON or not (a host data leg records these).
   readonly raw: string[] = []
+  // Every message's bytes and frame kind, in order.
+  readonly received: { bytes: Buffer; isBinary: boolean }[] = []
   closed: { code: number; reason: string } | null = null
   upgradeStatus: number | null = null
   upgradeHeaders: Record<string, string | string[] | undefined> | null = null
   private waiters: (() => void)[] = []
 
   constructor(readonly socket: WebSocket) {
-    socket.on('message', (raw) => {
+    socket.on('message', (raw, isBinary) => {
       const text = raw.toString()
       this.raw.push(text)
+      this.received.push({ bytes: Buffer.from(raw as Buffer), isBinary })
       try {
         this.frames.push(JSON.parse(text) as Record<string, unknown>)
       } catch {
@@ -1020,11 +1023,30 @@ describe('home relay server', () => {
         expect(client.closed).toBeNull()
         const leg = await attachFor(host, keys.relayHostId)
         expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
+        // R5b-11: with the splice wired, a later frame does reach the leg, so an empty
+        // leg would not prove the drop. The leg holds exactly the later frame.
+        client.socket.send('after-auth')
+        await leg.until(() => leg.raw.length > 0, 'spliced frame')
         await settle()
-        expect(leg.raw).toEqual([])
+        expect(leg.raw).toEqual(['after-auth'])
+        expect(leg.raw.join('\n')).not.toContain('relay-auth')
         expect(host.raw.join('\n')).not.toContain('BEARER-MARKER')
         expect(logs.join('\n')).not.toContain('BEARER-MARKER')
         expect(client.closed).toBeNull()
+      })
+
+      it('drops a leading relay-auth frame that arrives after attach (R5a-5, R5b-11)', async () => {
+        const { keys, host, client } = await admitted()
+        const leg = await attachFor(host, keys.relayHostId)
+        expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
+        client.socket.send(
+          JSON.stringify({ type: 'relay-auth', v: 1, mode: 'connect', credential: 'BEARER-MARKER' })
+        )
+        client.socket.send('after-auth')
+        await leg.until(() => leg.raw.length > 0, 'spliced frame')
+        await settle()
+        expect(leg.raw).toEqual(['after-auth'])
+        expect(logs.join('\n')).not.toContain('BEARER-MARKER')
       })
 
       it('closes the client on any other frame before attach, and kills its ticket', async () => {
@@ -1119,6 +1141,157 @@ describe('home relay server', () => {
         await client.frame(0)
         leg.socket.close()
         expect((await client.close()).code).toBe(RELAY_CLOSE_CODE.PEER_DROPPED)
+      })
+
+      describe('splice (Task 5c)', () => {
+        async function spliced(): Promise<{
+          keys: HostKeys
+          host: Peer
+          client: Peer
+          leg: Peer
+        }> {
+          const { keys, host, client } = await admitted()
+          const leg = await attachFor(host, keys.relayHostId)
+          expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
+          return { keys, host, client, leg }
+        }
+
+        it('carries bytes both ways unchanged; text stays text and binary stays binary', async () => {
+          const { client, leg } = await spliced()
+          const binary = Buffer.from([0, 1, 2, 0x7b, 250, 255])
+          const text = '{"type":"e2ee_hello","n":"PLAINTEXT-MARKER"}'
+          client.socket.send(binary, { binary: true })
+          client.socket.send(text)
+          await leg.until(() => leg.received.length >= 2, 'client frames at the leg')
+          expect(leg.received).toEqual([
+            { bytes: binary, isBinary: true },
+            { bytes: Buffer.from(text), isBinary: false }
+          ])
+          const back = Buffer.from([255, 0, 9])
+          leg.socket.send(back, { binary: true })
+          leg.socket.send('host-text')
+          await client.until(() => client.received.length >= 3, 'leg frames at the client')
+          // received[0] is the relay-hello.
+          expect(client.received.slice(1)).toEqual([
+            { bytes: back, isBinary: true },
+            { bytes: Buffer.from('host-text'), isBinary: false }
+          ])
+        })
+
+        it('keeps every pair apart, and a host with no client receives no frame (ruling 1)', async () => {
+          const first = await spliced()
+          const second = await spliced()
+          const idle = await liveHost()
+          const idleHost = hostPeers.get(idle.relayHostId)!
+          const idleFrames = idleHost.raw.length
+          first.client.socket.send('to-first')
+          second.client.socket.send('to-second')
+          first.leg.socket.send('from-first')
+          await first.leg.until(() => first.leg.raw.length > 0, 'first leg frame')
+          await second.leg.until(() => second.leg.raw.length > 0, 'second leg frame')
+          await first.client.until(() => first.client.raw.length > 1, 'first client frame')
+          await settle()
+          expect(first.leg.raw).toEqual(['to-first'])
+          expect(second.leg.raw).toEqual(['to-second'])
+          expect(first.client.raw.slice(1)).toEqual(['from-first'])
+          expect(second.client.raw).toHaveLength(1)
+          // Control sockets never carry data frames.
+          for (const control of [first.host, second.host, idleHost]) {
+            expect(control.raw.join('\n')).not.toMatch(/to-first|to-second|from-first/)
+          }
+          expect(idleHost.raw).toHaveLength(idleFrames)
+        })
+
+        it('gives a client refused by admission no spliced frame (ruling 1)', async () => {
+          const { keys, leg } = await spliced()
+          const refused = await dialClient(keys.relayHostId, newBearer())
+          leg.socket.send('host-frame')
+          expect((await refused.close()).code).toBe(RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL)
+          await settle()
+          expect(refused.raw).toHaveLength(1)
+          expect(strip(refused.frames[0]!, 'relay-hello')).toEqual({
+            ok: false,
+            code: RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL
+          })
+        })
+
+        it('logs no frame payload (ruling 3)', async () => {
+          const { client, leg } = await spliced()
+          client.socket.send('client PLAINTEXT-MARKER')
+          leg.socket.send('host PLAINTEXT-MARKER')
+          await leg.until(() => leg.raw.length > 0, 'leg frame')
+          await client.until(() => client.raw.length > 1, 'client frame')
+          client.socket.close()
+          await leg.close()
+          expect(logs.length).toBeGreaterThan(0)
+          for (const line of logs) expect(line).not.toContain('PLAINTEXT-MARKER')
+        })
+
+        it('carries a burst far above high water without closing (pause, never drop)', async () => {
+          const { client, leg } = await spliced()
+          const frames = 192
+          const size = 64 * 1024
+          // 12 MiB while the leg reads nothing: more than spliceHardQueuedBytes, so a
+          // relay that did not pause the client would buffer past the cap and close
+          // with 4429. With pause and resume, the excess waits on the client side.
+          expect(frames * size).toBeGreaterThan(RELAY_ADMISSION_BUDGETS.spliceHardQueuedBytes)
+          leg.socket.pause()
+          for (let index = 0; index < frames; index += 1) {
+            client.socket.send(Buffer.alloc(size, index % 251), { binary: true })
+          }
+          await settle(500)
+          expect(leg.closed).toBeNull()
+          expect(client.closed).toBeNull()
+          leg.socket.resume()
+          await leg.until(() => leg.received.length >= frames || leg.closed !== null, 'burst')
+          expect(leg.closed).toBeNull()
+          expect(client.closed).toBeNull()
+          expect(leg.received).toHaveLength(frames)
+          leg.received.forEach((frame, index) => {
+            expect(frame.isBinary).toBe(true)
+            expect(frame.bytes.equals(Buffer.alloc(size, index % 251))).toBe(true)
+          })
+        })
+
+        it('closes the data leg when the client leaves (R5c-4)', async () => {
+          const { client, leg } = await spliced()
+          client.socket.close()
+          expect((await leg.close()).code).toBe(RELAY_CLOSE_CODE.PEER_DROPPED)
+        })
+
+        it('closes the client when the data leg leaves (R5c-4)', async () => {
+          const { client, leg } = await spliced()
+          leg.socket.close()
+          expect((await client.close()).code).toBe(RELAY_CLOSE_CODE.PEER_DROPPED)
+        })
+
+        it('drops a leading host-data-auth frame; its ticket never reaches the client (R5b-7)', async () => {
+          const { client, leg } = await spliced()
+          leg.socket.send(
+            JSON.stringify({ type: 'host-data-auth', v: 1, connTicket: 'TICKET-MARKER', generation: 1 })
+          )
+          leg.socket.send('after-auth')
+          await client.until(() => client.raw.length > 1, 'client frame')
+          await settle()
+          expect(client.raw.slice(1)).toEqual(['after-auth'])
+          expect(client.raw.join('\n')).not.toContain('TICKET-MARKER')
+          expect(logs.join('\n')).not.toContain('TICKET-MARKER')
+        })
+
+        it('drops only a leading text host-data-auth frame', async () => {
+          const prefixed = Buffer.from('{"type":"host-data-auth","x":1}')
+          // Binary first frame with the same bytes: forwarded.
+          const binaryCase = await spliced()
+          binaryCase.leg.socket.send(prefixed, { binary: true })
+          await binaryCase.client.until(() => binaryCase.client.received.length > 1, 'binary')
+          expect(binaryCase.client.received[1]).toEqual({ bytes: prefixed, isBinary: true })
+          // Not the first frame: forwarded.
+          const laterCase = await spliced()
+          laterCase.leg.socket.send('first')
+          laterCase.leg.socket.send(prefixed.toString())
+          await laterCase.client.until(() => laterCase.client.raw.length > 2, 'later')
+          expect(laterCase.client.raw.slice(1)).toEqual(['first', prefixed.toString()])
+        })
       })
     })
 

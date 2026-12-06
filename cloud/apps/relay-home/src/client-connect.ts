@@ -20,6 +20,13 @@ import {
   untypedFrame
 } from './control-frame.js'
 import type { HomeRelayCredentialBinding, HomeRelayCredentialStore } from './credential-store.js'
+import {
+  closeForwardLink,
+  createForwardLink,
+  forwardFrame,
+  type ForwardPeer,
+  type ForwardSource
+} from './frame-forwarder.js'
 import type { HostDataLegRegistry } from './host-data-leg.js'
 import type { HostSessionRegistry } from './host-session.js'
 
@@ -37,6 +44,9 @@ export const CLIENT_PROTOCOL_VIOLATION_CLOSE_CODE = 1008
 // Same prefix production drops (relay-server.ts:806-826): the client always sends
 // relay-auth on open, even when its bearer rode in the Authorization header.
 const REDUNDANT_RELAY_AUTH_PREFIX = Buffer.from('{"type":"relay-auth"')
+// Same prefix production drops on the host data leg (host-session-registry.ts:1264-1267,
+// R5b-7): the leg's ticket must never reach the client.
+const HOST_DATA_AUTH_PREFIX = Buffer.from('{"type":"host-data-auth"')
 
 type Admission = { kind: 'invite' | 'resume'; binding: HomeRelayCredentialBinding }
 
@@ -117,16 +127,15 @@ function admit(
     nowMs: deps.now(),
     attachDeadlineMs: RELAY_PROTOCOL_LIMITS.hostAttachDeadlineMs,
     onAttach: (dataLeg) => {
-      gate.attached()
-      // Either side leaving ends the pair. Frames are spliced in Task 5c.
-      dataLeg.once('close', () =>
-        closeControlSocket(socket, RELAY_CLOSE_CODE.PEER_DROPPED, 'host data closed')
-      )
-      socket.once('close', () =>
-        closeControlSocket(dataLeg, RELAY_CLOSE_CODE.PEER_DROPPED, 'client left')
-      )
-      // C3: the ok hello goes out only now, once the host data leg is attached.
+      // C3: the ok hello goes out only now, once the host data leg is attached, and
+      // before any spliced frame can reach the client.
       sendTypedFrame(socket, 'relay-hello', hello)
+      const splice = spliceLegs(socket, dataLeg, () =>
+        deps.log(
+          `relay-home: splice-limit-exceeded relayHostId=${relayHostId} kind=${admission.kind}`
+        )
+      )
+      gate.attached(splice.fromClient)
       deps.log(`relay-home: client-attached relayHostId=${relayHostId} kind=${admission.kind}`)
     },
     onExpire: () =>
@@ -174,45 +183,126 @@ function okHello(admission: Admission, nowMs: number): RelayHello {
 // The client's frames from admission on (R5a-5, R5b-3). The first frame, when the bearer
 // came in the header, is dropped if it is text starting with the relay-auth prefix,
 // whether it arrives before or after attach. Any other frame before attach is a protocol
-// violation. After attach nothing is forwarded yet (Task 5c splices).
+// violation. After attach every frame goes to forward, which splices it to the data leg.
+// One listener for both phases keeps the frames in order.
 function gateClientFrames(
   socket: WebSocket,
   leadingRelayAuthPending: boolean,
   onViolation: () => void
-): { attached: () => void } {
+): { attached: (forward: (raw: RawData, isBinary: boolean) => void) => void } {
   let leadingPending = leadingRelayAuthPending
-  let attached = false
+  let forward: ((raw: RawData, isBinary: boolean) => void) | null = null
   const onMessage = (raw: RawData, isBinary: boolean): void => {
     if (leadingPending) {
       leadingPending = false
-      if (!isBinary && startsWithRelayAuth(raw)) {
+      if (!isBinary && startsWithPrefix(raw, REDUNDANT_RELAY_AUTH_PREFIX)) {
         return
       }
     }
-    if (!attached) {
+    if (forward === null) {
       socket.off('message', onMessage)
       onViolation()
+      return
     }
+    forward(raw, isBinary)
   }
   socket.on('message', onMessage)
   socket.once('close', () => socket.off('message', onMessage))
   return {
-    attached: () => {
-      attached = true
+    attached: (next) => {
+      forward = next
     }
   }
 }
 
-function startsWithRelayAuth(raw: RawData): boolean {
-  const head = Buffer.isBuffer(raw)
-    ? raw
-    : Array.isArray(raw)
-      ? Buffer.concat(raw)
-      : Buffer.from(raw)
-  return (
-    head.length >= REDUNDANT_RELAY_AUTH_PREFIX.length &&
-    head.subarray(0, REDUNDANT_RELAY_AUTH_PREFIX.length).equals(REDUNDANT_RELAY_AUTH_PREFIX)
-  )
+// Reads only the first bytes of the frame, to compare a prefix; nothing is decoded.
+function startsWithPrefix(raw: RawData, prefix: Buffer): boolean {
+  if (!Buffer.isBuffer(raw)) {
+    // ws gives a Buffer for every frame: binaryType is never set. Anything else is not
+    // the frame this check looks for.
+    return false
+  }
+  return raw.length >= prefix.length && raw.subarray(0, prefix.length).equals(prefix)
+}
+
+// Splices an attached client and its host data leg (Task 5c). Each direction has its own
+// link: frame and byte caps, pause and resume, wedge timeout (frame-forwarder.ts). Either
+// side closing closes the other and ends both links, so no half-open splice is left
+// (R5c-4). The data leg's first frame is dropped if it is a text host-data-auth frame
+// (R5b-7). Frames are forwarded as ws gave them; the relay never parses them.
+function spliceLegs(
+  client: WebSocket,
+  dataLeg: WebSocket,
+  onLimitExceeded: () => void
+): { fromClient: (raw: RawData, isBinary: boolean) => void } {
+  const clientEnd = forwardEnd(client)
+  const dataLegEnd = forwardEnd(dataLeg)
+  const toHost = createForwardLink({ onLimitExceeded })
+  const toClient = createForwardLink({ onLimitExceeded })
+  let leadingHostFrame = true
+  const fromDataLeg = (raw: RawData, isBinary: boolean): void => {
+    if (leadingHostFrame) {
+      leadingHostFrame = false
+      if (!isBinary && startsWithPrefix(raw, HOST_DATA_AUTH_PREFIX)) {
+        return
+      }
+    }
+    forward(raw, isBinary, dataLegEnd, clientEnd, toClient)
+  }
+  dataLeg.on('message', fromDataLeg)
+  let tornDown = false
+  const teardown = (other: WebSocket, reason: string): void => {
+    if (tornDown) {
+      return
+    }
+    tornDown = true
+    closeForwardLink(toHost)
+    closeForwardLink(toClient)
+    dataLeg.off('message', fromDataLeg)
+    closeForwardEnd(other, RELAY_CLOSE_CODE.PEER_DROPPED, reason)
+  }
+  dataLeg.once('close', () => teardown(client, 'host data closed'))
+  client.once('close', () => teardown(dataLeg, 'client left'))
+  return {
+    fromClient: (raw, isBinary) => forward(raw, isBinary, clientEnd, dataLegEnd, toHost)
+  }
+}
+
+function forward(
+  raw: RawData,
+  isBinary: boolean,
+  from: ForwardSource,
+  peer: ForwardPeer,
+  link: ReturnType<typeof createForwardLink>
+): void {
+  if (!Buffer.isBuffer(raw)) {
+    // Unreachable while binaryType stays 'nodebuffer'; refuse rather than mis-send (M1).
+    from.close(CLIENT_PROTOCOL_VIOLATION_CLOSE_CODE, 'unsupported frame')
+    peer.close(CLIENT_PROTOCOL_VIOLATION_CLOSE_CODE, 'unsupported frame')
+    return
+  }
+  forwardFrame({ from, data: raw, isBinary, peer, link })
+}
+
+// A WebSocket as the forwarder sees it. pause and resume are ws's public WebSocket
+// methods (ws 8.23.1 lib/websocket.js, typed in @types/ws), so no private field is read.
+function forwardEnd(socket: WebSocket): ForwardSource & ForwardPeer {
+  return {
+    send: (data, opts, cb) => socket.send(data, opts, cb),
+    get bufferedAmount() {
+      return socket.bufferedAmount
+    },
+    pause: () => socket.pause(),
+    resume: () => socket.resume(),
+    close: (code, reason) => closeForwardEnd(socket, code, reason)
+  }
+}
+
+// A paused socket would not read the peer's close reply, so it is resumed first, as
+// production does on splice cleanup (splice-forwarder.ts:121).
+function closeForwardEnd(socket: WebSocket, code: number, reason: string): void {
+  socket.resume()
+  closeControlSocket(socket, code, reason)
 }
 
 // Order (rulings C2, F1, F2):
