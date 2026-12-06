@@ -1253,6 +1253,43 @@ describe('home relay server', () => {
           })
         })
 
+        it('does not cut a burst of minimum-size E2EE frames, live or stalled (R5c-5)', async () => {
+          // E2EE v2 adds 82 bytes to every sealed frame (paired-e2ee-v2-physical-channel.ts
+          // byteLengthOf), so no real data frame is smaller than this.
+          const frame = Buffer.alloc(82, 7)
+          // More than spliceHardQueuedFrames, so a per-burst frame count would trip 4429.
+          const count = 6_000
+          for (const direction of ['client-to-host', 'host-to-client'] as const) {
+            for (const stalled of [false, true]) {
+              const { client, leg } = await spliced()
+              const source = direction === 'client-to-host' ? client : leg
+              const sink = direction === 'client-to-host' ? leg : client
+              const before = sink.received.length
+              if (stalled) sink.socket.pause()
+              for (let index = 0; index < count; index += 1) {
+                source.socket.send(frame, { binary: true })
+              }
+              if (stalled) {
+                await settle(300)
+                sink.socket.resume()
+              }
+              await sink.until(
+                () =>
+                  sink.received.length - before >= count ||
+                  sink.closed !== null ||
+                  source.closed !== null,
+                `${direction} stalled=${stalled}`
+              )
+              expect({ direction, stalled, closed: source.closed ?? sink.closed }).toEqual({
+                direction,
+                stalled,
+                closed: null
+              })
+              expect(sink.received.length - before).toBe(count)
+            }
+          }
+        })
+
         it('closes the data leg when the client leaves (R5c-4)', async () => {
           const { client, leg } = await spliced()
           client.socket.close()

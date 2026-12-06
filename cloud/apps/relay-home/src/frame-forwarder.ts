@@ -21,9 +21,7 @@ export type ForwardPeer = {
 }
 
 // Schedules fire() after ms and returns a cancel.
-export type WedgeTimer = (fire: () => void, ms: number) => () => void
-
-const defaultWedgeTimer: WedgeTimer = (fire, ms) => {
+function startWedgeTimer(fire: () => void, ms: number): () => void {
   const timer = setTimeout(fire, ms)
   timer.unref()
   return () => clearTimeout(timer)
@@ -36,19 +34,15 @@ export type ForwardLink = {
   paused: boolean
   closed: boolean
   cancelWedge: (() => void) | null
-  readonly setWedgeTimer: WedgeTimer
   readonly onLimitExceeded: () => void
 }
 
-export function createForwardLink(
-  options: { setWedgeTimer?: WedgeTimer; onLimitExceeded?: () => void } = {}
-): ForwardLink {
+export function createForwardLink(options: { onLimitExceeded?: () => void } = {}): ForwardLink {
   return {
     inFlightFrames: 0,
     paused: false,
     closed: false,
     cancelWedge: null,
-    setWedgeTimer: options.setWedgeTimer ?? defaultWedgeTimer,
     onLimitExceeded: options.onLimitExceeded ?? (() => {})
   }
 }
@@ -75,12 +69,18 @@ function failLink(link: ForwardLink, from: ForwardSource, peer: ForwardPeer, rea
   from.close(RELAY_CLOSE_CODE.LIMIT_EXCEEDED, reason)
 }
 
-// Resumes the source once the peer has drained to low water (R5c-2, R5a-4).
+// What the peer holds for this link: its send buffer plus queuedFrameOverheadBytes per
+// frame in flight. The caps and the pause and resume marks all use this charge (R5c-5).
+function queuedCharge(link: ForwardLink, peer: ForwardPeer): number {
+  return peer.bufferedAmount + link.inFlightFrames * RELAY_ADMISSION_BUDGETS.queuedFrameOverheadBytes
+}
+
+// Resumes the source once the peer has drained to low water (R5c-2, R5c-5).
 function maybeResume(link: ForwardLink, from: ForwardSource, peer: ForwardPeer): void {
   if (link.closed || !link.paused) {
     return
   }
-  if (peer.bufferedAmount <= RELAY_ADMISSION_BUDGETS.spliceLowWaterBytes) {
+  if (queuedCharge(link, peer) <= RELAY_ADMISSION_BUDGETS.spliceLowWaterBytes) {
     link.paused = false
     link.cancelWedge?.()
     link.cancelWedge = null
@@ -95,8 +95,9 @@ function maybeResume(link: ForwardLink, from: ForwardSource, peer: ForwardPeer):
 // - bytes: bufferedAmount + frame + queuedFrameOverheadBytes per in-flight frame, at
 //   most spliceHardQueuedBytes (R5a-3, R5c-1);
 // - time: a peer paused above high water for spliceWedgedTimeoutMs (R5c-3).
-// Any breach closes both sides with LIMIT_EXCEEDED. Above spliceHighWaterBytes the
-// source is paused, never dropped; at spliceLowWaterBytes or below it resumes (R5c-2).
+// Any breach closes both sides with LIMIT_EXCEEDED. When the charge (bufferedAmount plus
+// the per-frame overhead) passes spliceHighWaterBytes the source is paused, never
+// dropped; at spliceLowWaterBytes or below it resumes (R5c-2, R5c-5).
 export function forwardFrame(args: {
   from: ForwardSource
   data: ForwardFrame
@@ -125,12 +126,21 @@ export function forwardFrame(args: {
     link.inFlightFrames -= 1
     maybeResume(link, from, peer)
   })
-  if (!link.paused && peer.bufferedAmount > RELAY_ADMISSION_BUDGETS.spliceHighWaterBytes) {
+  // The pause runs right after each send, before the next frame's cap checks, so the
+  // source is always paused before the frame cap can trip (R5c-5). The overhead alone
+  // reaches high water at the frame cap (4,096 x 64 = 256 KiB). The second test pauses
+  // at the cap even when bufferedAmount is 0, so the order does not hang on the
+  // marks lining up.
+  if (
+    !link.paused &&
+    (queuedCharge(link, peer) > RELAY_ADMISSION_BUDGETS.spliceHighWaterBytes ||
+      link.inFlightFrames >= RELAY_ADMISSION_BUDGETS.spliceHardQueuedFrames)
+  ) {
     link.paused = true
     from.pause()
     // Wedged = still paused, i.e. not back at low water, when the timer fires. Same
     // window as production's wedgedSince (set on queue, cleared when the queue drains).
-    link.cancelWedge = link.setWedgeTimer(() => {
+    link.cancelWedge = startWedgeTimer(() => {
       link.cancelWedge = null
       if (link.paused) {
         failLink(link, from, peer, 'wedged relay link')

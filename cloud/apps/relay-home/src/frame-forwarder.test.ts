@@ -1,6 +1,6 @@
 import { RELAY_ADMISSION_BUDGETS } from '@orca-cloud/relay-contract/admission-budgets'
 import { RELAY_CLOSE_CODE } from '@orca-cloud/relay-contract/close-codes'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   closeForwardLink,
   createForwardLink,
@@ -77,7 +77,14 @@ function send(
   forwardFrame({ from, data, isBinary, peer, link })
 }
 
+// Every test runs on fake timers, so a wedge timer armed by a pause never outlives its
+// test (review fix round 1, item 2).
+beforeEach(() => {
+  vi.useFakeTimers()
+})
+
 afterEach(() => {
+  vi.clearAllTimers()
   vi.useRealTimers()
 })
 
@@ -175,15 +182,16 @@ describe('forwardFrame', () => {
     expect(from.closes).toEqual([])
   })
 
-  it('pauses the source above high water and resumes it at or below low water (R5c-2)', () => {
+  it('pauses above high water and resumes at or below low water, on the R5c-5 charge', () => {
+    // Charge = bufferedAmount + inFlightFrames * 64, measured after each send.
     const peer = fakePeer()
     const from = fakeSource()
     const link = createForwardLink()
-    peer.bufferedAmount = HIGH
+    peer.bufferedAmount = HIGH - OVERHEAD
     send(link, from, peer, Buffer.alloc(1))
-    // At high water exactly: not above it, so no pause.
+    // Charge is exactly high water: not above it, so no pause.
     expect(from.pauses).toBe(0)
-    peer.bufferedAmount = HIGH + 1
+    peer.bufferedAmount = HIGH - 2 * OVERHEAD + 1
     send(link, from, peer, Buffer.alloc(1))
     expect(from.pauses).toBe(1)
     // High water is never a drop point: a frame read while paused is still sent.
@@ -191,22 +199,45 @@ describe('forwardFrame', () => {
     expect(peer.sent).toHaveLength(3)
     expect(from.pauses).toBe(1)
     expect(from.closes).toEqual([])
-    peer.bufferedAmount = LOW + 1
+    // Two frames left in flight after this release: charge LOW + 1, so no resume.
+    peer.bufferedAmount = LOW - 2 * OVERHEAD + 1
     peer.releaseOne()
     expect(from.resumes).toBe(0)
-    peer.bufferedAmount = LOW
+    // One frame left in flight: charge exactly LOW, so resume.
+    peer.bufferedAmount = LOW - OVERHEAD
     peer.releaseOne()
     expect(from.resumes).toBe(1)
     peer.releaseOne()
     expect(from.resumes).toBe(1)
     // Paused again on the next rise.
-    peer.bufferedAmount = HIGH + 1
+    peer.bufferedAmount = HIGH
     send(link, from, peer, Buffer.alloc(1))
     expect(from.pauses).toBe(2)
   })
 
+  it('pauses a burst of small frames before any 4429, with no more than 4,096 in flight (R5c-5)', () => {
+    // A peer that holds every send callback. The source stops at its first pause, as a
+    // paused socket stops reading. Both a peer whose buffer grows by the frame bytes and
+    // one that reports 0 must pause first.
+    for (const growsBuffer of [true, false]) {
+      const peer = fakePeer()
+      const from = fakeSource()
+      const link = createForwardLink()
+      let inFlightAtPause = -1
+      for (let index = 0; index < MAX_FRAMES * 2 && from.pauses === 0; index += 1) {
+        send(link, from, peer, Buffer.alloc(1))
+        if (growsBuffer) peer.bufferedAmount += 3
+        if (from.pauses > 0) inFlightAtPause = link.inFlightFrames
+      }
+      expect(from.pauses).toBe(1)
+      expect(from.closes).toEqual([])
+      expect(peer.closes).toEqual([])
+      expect(inFlightAtPause).toBeGreaterThan(0)
+      expect(inFlightAtPause).toBeLessThanOrEqual(MAX_FRAMES)
+    }
+  })
+
   it('closes both sides with 4429 when the peer stays above high water for 10 s (R5c-3)', () => {
-    vi.useFakeTimers()
     expect(WEDGE_MS).toBe(10_000)
     const peer = fakePeer()
     const from = fakeSource()
@@ -221,7 +252,6 @@ describe('forwardFrame', () => {
   })
 
   it('does not close a peer that drains to low water before the wedge timeout', () => {
-    vi.useFakeTimers()
     const peer = fakePeer()
     const from = fakeSource()
     const link = createForwardLink()
@@ -236,7 +266,6 @@ describe('forwardFrame', () => {
   })
 
   it('forwards nothing and fires no wedge once the link is closed', () => {
-    vi.useFakeTimers()
     const peer = fakePeer()
     const from = fakeSource()
     const link = createForwardLink()
