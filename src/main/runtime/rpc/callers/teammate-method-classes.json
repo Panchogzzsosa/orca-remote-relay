@@ -1177,6 +1177,7 @@
     "runtime.automaticWork.status",
     "runtime.clientEvents.claimLegacyJournalRetirement",
     "runtimeEnvironment.wakeRecipeVm",
+    "secondFactor.verify",
     "session.tabs.reopenClosed",
     "settings.get",
     "settings.getAgentLaunch",

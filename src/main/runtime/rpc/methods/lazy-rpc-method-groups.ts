@@ -63,6 +63,10 @@ export const DEFAULT_LAZY_RPC_METHOD_GROUPS: readonly LazyRpcMethodGroup[] = [
   group(['pairing.'], async () => (await import('./pairing/pairing')).PAIRING_METHODS, {
     exactNames: ['host.peerDesktops', 'host.declareClient', 'host.declareAccount']
   }),
+  group(
+    ['secondFactor.'],
+    async () => (await import('./second-factor/second-factor')).SECOND_FACTOR_METHODS
+  ),
   group(['mobileRelay.', 'mobileWeb.'], async () => {
     const [
       { MOBILE_RELAY_HOSTS_METHODS },

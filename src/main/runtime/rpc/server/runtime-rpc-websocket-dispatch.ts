@@ -20,6 +20,7 @@ import {
   relayRuntimeClientCall,
   runtimeClientRelayCapabilities
 } from './runtime-client-relay-dispatch'
+import { refuseRelaySocketCall, relayStampOf } from './pairing/second-factor/second-factor-gate'
 import { WorktreeRemove } from '../../../../shared/rpc-contract/workspaces/worktree-params'
 import {
   routeOwnerDeviceViewRequest,
@@ -223,6 +224,11 @@ export class RuntimeRpcWebSocketDispatch extends RuntimeRpcDeviceDispatch {
     if (!admitted) {
       return
     }
+    // Before view routing, phone routing and relayRuntimeClientCall, so nothing gated is forwarded.
+    const relayRefusal = refuseRelaySocketCall(device, authenticatedSocket, admitted.request)
+    if (relayRefusal) {
+      return reply(JSON.stringify(this.buildError(request.id, ...relayRefusal)))
+    }
     if (viewed) {
       await this.dispatchForDevice(admitted.request, reply, sendBinary, ws, authenticatedSocket, {
         deviceId: viewed.deviceId,
@@ -231,7 +237,8 @@ export class RuntimeRpcWebSocketDispatch extends RuntimeRpcDeviceDispatch {
         principal,
         callerScope: viewed.callerScope,
         view: viewed.view,
-        stager: admitted.stager
+        stager: admitted.stager,
+        relay: relayStampOf(device, authenticatedSocket)
       })
       return
     }

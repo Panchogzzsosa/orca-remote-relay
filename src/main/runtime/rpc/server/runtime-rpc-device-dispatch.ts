@@ -18,6 +18,7 @@ import {
   type DevicePrincipal
 } from './pairing/device-principal'
 import type { BotShareDevice } from './pairing/bot-share-device-store'
+import { relayStampOf } from './pairing/second-factor/second-factor-gate'
 import type {
   ConnectorDelivery,
   ConnectorDeliveryResult
@@ -56,6 +57,8 @@ type PairedDeviceContext = Pick<
   | 'delegatedMobileDevices'
   | 'delegatedPhoneServerOffers'
   | 'pairingDirectEndpoints'
+  | 'relayPaired'
+  | 'framing'
 >
 
 export class RuntimeRpcDeviceDispatch extends RuntimeRpcBotShareDevices {
@@ -124,7 +127,8 @@ export class RuntimeRpcDeviceDispatch extends RuntimeRpcBotShareDevices {
           clientInstanceId: id
         })
       ),
-      delegatedPhoneServerOffers: this.delegatedPhoneServerOffers(device)
+      delegatedPhoneServerOffers: this.delegatedPhoneServerOffers(device),
+      ...relayStampOf(device, authenticatedSocket)
     }
   }
 
@@ -148,15 +152,10 @@ export class RuntimeRpcDeviceDispatch extends RuntimeRpcBotShareDevices {
       stager?: AdmittedRpcRequest['stager']
       /** Stamped on this connection's status.get, beside the runtime's own capabilities. */
       connectionCapabilities?: readonly string[]
+      /** A view call's Relay stamp; a full pairing's comes with `paired`. */
+      relay?: Pick<RpcDispatchStreamingOptions, 'relayPaired' | 'framing'>
     },
-    paired: Pick<
-      RpcDispatchStreamingOptions,
-      | 'updateClientCapabilities'
-      | 'deviceSelf'
-      | 'mobileRelayHosts'
-      | 'peerDesktops'
-      | 'delegatedMobileDevices'
-    > = {}
+    paired: Partial<PairedDeviceContext> = {}
   ): Promise<void> {
     const { principal, callerScope } = device
 
@@ -230,6 +229,7 @@ export class RuntimeRpcDeviceDispatch extends RuntimeRpcBotShareDevices {
         // Diet only mobile payloads; retain full web/desktop replies.
         clientKind: device.scope,
         callerScope,
+        ...device.relay,
         // A stream on a channel reads by what its own socket would have declared.
         clientCapabilities: channel?.capabilities.current ?? caps,
         capabilitySource: channel?.capabilities ?? authenticatedSocket?.capabilitySource,

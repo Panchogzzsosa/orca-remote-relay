@@ -4,6 +4,7 @@ import type { OrchestrationEntryCaller } from '../../orchestration/addressing/or
 import { isRegistrationFencedUnsubscribe, type RpcContext, type RpcRequest } from '../core'
 import { resolveRpcCallerIdentity } from '../callers/rpc-caller-identity'
 import type { RpcCallerScope } from '../callers/rpc-caller-scope'
+import type { RelayPairedFraming } from '../server/pairing/second-factor/second-factor-gate'
 
 export type RpcDispatchStreamingOptions = Pick<
   RpcContext,
@@ -33,6 +34,10 @@ export type RpcDispatchStreamingOptions = Pick<
 > & {
   /** What the transport proved the caller may do; absent means this host's owner. */
   callerScope?: RpcCallerScope
+  /** Stamped by the socket transport for a runtime device paired or connected over Relay. */
+  relayPaired?: true
+  /** The e2ee framing that device's socket negotiated; read only when relayPaired is set. */
+  framing?: RelayPairedFraming
   /** Aborts when the caller's connection closes; only for the dispatcher's own waits, never handlers. */
   connectionSignal?: AbortSignal
   /** In-process callers: runs after admission and feature waits, just before the handler; a throw

@@ -1,0 +1,354 @@
+// The Mac-side second factor for relay-paired runtime clients: the gate, the serialized verify, and
+// the websocket path that must refuse before anything is forwarded.
+import '../../../dispatch/testing/unused-default-rpc-methods.test-fixture'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { OrcaRuntimeService } from '../../../../orca-runtime'
+import { defineMethod } from '../../../core'
+import type { AuthenticatedMobileSocket } from '../../../mobile/mobile-socket-wiring'
+import { devicePrincipalOf } from '../device-principal'
+import type { DeviceEntry } from '../device-entry'
+import { OrcaRuntimeRpcServer } from '../../runtime-rpc'
+import { relayRuntimeClientCall } from '../../runtime-client-relay-dispatch'
+import type * as RelayDispatch from '../../runtime-client-relay-dispatch'
+import { totpCodeAt } from './totp-code'
+import { mintBackupCodes } from './backup-codes'
+import { LOCKOUT_MS } from './totp-attempt-lockout'
+import type { EnrollmentRecord } from './second-factor-enrollment-store'
+import { gateRelayRuntimeCall, REVERIFY_MS } from './second-factor-gate'
+import {
+  SecondFactorEnrollmentSlot,
+  secondFactorEnrollment,
+  type EnrollmentRecordStore
+} from './second-factor-enrollment-slot'
+import { SECOND_FACTOR_METHODS } from '../../../methods/second-factor/second-factor'
+
+vi.mock('../../runtime-client-relay-dispatch', async (importOriginal) => {
+  const actual = await importOriginal<RelayDispatchModule>()
+  return { ...actual, relayRuntimeClientCall: vi.fn(actual.relayRuntimeClientCall) }
+})
+
+type RelayDispatchModule = typeof RelayDispatch
+
+// RFC 6238's SHA-1 seed, "12345678901234567890", in base32.
+const SEED_BASE32 = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
+const SEED = Buffer.from('12345678901234567890', 'ascii')
+const NOW_MS = 1_800_000_000_000
+const DEVICE = 'device-relay-1'
+
+function record(overrides: Partial<EnrollmentRecord> = {}): EnrollmentRecord {
+  return {
+    seedBase32: SEED_BASE32,
+    backupCodeHashes: [],
+    lockout: { consecutiveFailures: 0, lockedUntilMs: null },
+    verifiedDevices: {},
+    ...overrides
+  }
+}
+
+function memoryStore(initial: EnrollmentRecord | null) {
+  let saved = initial ? structuredClone(initial) : null
+  const store = {
+    load: vi.fn(async () => (saved ? structuredClone(saved) : null)),
+    save: vi.fn(async (next: EnrollmentRecord) => {
+      saved = structuredClone(next)
+    }),
+    saved: () => saved
+  } satisfies EnrollmentRecordStore & { saved: () => EnrollmentRecord | null }
+  return store
+}
+
+function slotWith(initial: EnrollmentRecord | null, nowMs = NOW_MS) {
+  const lines: string[] = []
+  const store = memoryStore(initial)
+  const slot = new SecondFactorEnrollmentSlot({ nowMs: () => nowMs, log: (l) => lines.push(l) })
+  slot.attachStore(store)
+  return { slot, store, lines }
+}
+
+const codeAt = (ms: number) => totpCodeAt(SEED, Math.floor(ms / 1000))
+
+describe('gateRelayRuntimeCall', () => {
+  it('refuses an unverified relay-paired device calling terminal.create', () => {
+    expect(
+      gateRelayRuntimeCall({
+        deviceId: DEVICE,
+        method: 'terminal.create',
+        record: record(),
+        nowMs: NOW_MS
+      })
+    ).toEqual({ allowed: false, reason: 'second-factor-required' })
+    // No record at all is the same default-deny.
+    expect(
+      gateRelayRuntimeCall({ deviceId: DEVICE, method: 'terminal.create', record: null, nowMs: 0 })
+    ).toEqual({ allowed: false, reason: 'second-factor-required' })
+  })
+
+  it('allows the unverified device to call secondFactor.verify', () => {
+    expect(
+      gateRelayRuntimeCall({
+        deviceId: DEVICE,
+        method: 'secondFactor.verify',
+        record: record(),
+        nowMs: NOW_MS
+      })
+    ).toEqual({ allowed: true })
+  })
+
+  it('allows terminal.create after a correct code', async () => {
+    const { slot } = slotWith(record())
+    expect(await slot.verify(DEVICE, codeAt(NOW_MS))).toEqual({ ok: true })
+    expect(
+      gateRelayRuntimeCall({
+        deviceId: DEVICE,
+        method: 'terminal.create',
+        record: slot.current(),
+        nowMs: NOW_MS
+      })
+    ).toEqual({ allowed: true })
+    // Another device is still unverified.
+    expect(
+      gateRelayRuntimeCall({
+        deviceId: 'other',
+        method: 'terminal.create',
+        record: slot.current(),
+        nowMs: NOW_MS
+      })
+    ).toEqual({ allowed: false, reason: 'second-factor-required' })
+  })
+
+  it('refuses a device whose last verification is older than REVERIFY_MS until it verifies again', async () => {
+    const stale = record({
+      verifiedDevices: {
+        [DEVICE]: { lastVerifiedMs: NOW_MS - REVERIFY_MS - 1, lastAcceptedStep: 1 }
+      }
+    })
+    expect(
+      gateRelayRuntimeCall({
+        deviceId: DEVICE,
+        method: 'terminal.create',
+        record: stale,
+        nowMs: NOW_MS
+      })
+    ).toEqual({ allowed: false, reason: 'second-factor-required' })
+    const { slot } = slotWith(stale)
+    expect(await slot.verify(DEVICE, codeAt(NOW_MS))).toEqual({ ok: true })
+    expect(
+      gateRelayRuntimeCall({
+        deviceId: DEVICE,
+        method: 'terminal.create',
+        record: slot.current(),
+        nowMs: NOW_MS
+      })
+    ).toEqual({ allowed: true })
+  })
+
+  it('refuses a locked device with locked, even with a correct code', async () => {
+    const locked = record({
+      lockout: { consecutiveFailures: 5, lockedUntilMs: NOW_MS + LOCKOUT_MS },
+      verifiedDevices: { [DEVICE]: { lastVerifiedMs: NOW_MS, lastAcceptedStep: 1 } }
+    })
+    for (const method of ['terminal.create', 'secondFactor.verify']) {
+      expect(
+        gateRelayRuntimeCall({ deviceId: DEVICE, method, record: locked, nowMs: NOW_MS })
+      ).toEqual({ allowed: false, reason: 'locked' })
+    }
+    const { slot, store } = slotWith(locked)
+    expect(await slot.verify(DEVICE, codeAt(NOW_MS))).toEqual({ ok: false, reason: 'locked' })
+    expect(store.save).not.toHaveBeenCalled()
+  })
+})
+
+describe('secondFactor.verify', () => {
+  it('accepts a backup code once; the same code again is invalid-code', async () => {
+    const { plain, hashes } = await mintBackupCodes((n) => randomBytes(n))
+    const { slot, store } = slotWith(record({ backupCodeHashes: hashes }))
+    expect(await slot.verify(DEVICE, plain[0]!)).toEqual({ ok: true })
+    expect(store.saved()!.backupCodeHashes).toHaveLength(hashes.length - 1)
+    expect(store.saved()!.verifiedDevices[DEVICE]!.lastAcceptedStep).toBe(-1)
+    expect(await slot.verify(DEVICE, plain[0]!)).toEqual({ ok: false, reason: 'invalid-code' })
+  }, 30_000)
+
+  it('accepts one TOTP code exactly once when two verifies race', async () => {
+    const { slot } = slotWith(record())
+    const code = codeAt(NOW_MS)
+    const results = await Promise.all([slot.verify(DEVICE, code), slot.verify(DEVICE, code)])
+    expect(results.filter((r) => r.ok)).toHaveLength(1)
+    expect(results).toContainEqual({ ok: false, reason: 'invalid-code' })
+  })
+
+  it('never answers ok when the save rejects', async () => {
+    const { slot, store } = slotWith(record())
+    store.save.mockRejectedValueOnce(new Error('disk full'))
+    expect(await slot.verify(DEVICE, codeAt(NOW_MS))).toEqual({ ok: false, reason: 'unavailable' })
+    expect(slot.current()?.verifiedDevices[DEVICE]).toBeUndefined()
+  })
+
+  it('answers a malformed code and a wrong code with the same reason', async () => {
+    const { slot } = slotWith(record())
+    const right = codeAt(NOW_MS)
+    const wrong = String((Number(right) + 1) % 1_000_000).padStart(6, '0')
+    const malformed = await slot.verify(DEVICE, '12ab')
+    const mismatched = await slot.verify(DEVICE, wrong)
+    expect(malformed).toEqual({ ok: false, reason: 'invalid-code' })
+    expect(mismatched).toEqual(malformed)
+  })
+
+  it('logs every attempt by device and outcome, never the submitted code', async () => {
+    const { plain, hashes } = await mintBackupCodes((n) => randomBytes(n))
+    const { slot, lines } = slotWith(record({ backupCodeHashes: hashes }))
+    const right = codeAt(NOW_MS)
+    const wrong = String((Number(right) + 1) % 1_000_000).padStart(6, '0')
+    await slot.verify(DEVICE, wrong)
+    await slot.verify(DEVICE, right)
+    await slot.verify(DEVICE, plain[1]!)
+    expect(lines).toHaveLength(3)
+    for (const line of lines) {
+      expect(line).toContain(DEVICE)
+      for (const secret of [wrong, right, plain[1]!, plain[1]!.replace('-', ''), SEED_BASE32]) {
+        expect(line).not.toContain(secret)
+      }
+    }
+  }, 30_000)
+})
+
+describe('the websocket path for a relay-paired device', () => {
+  const OWN_WSL = 'runtime:wsl-ubuntu'
+
+  afterEach(() => {
+    secondFactorEnrollment.attachStore(null)
+    vi.mocked(relayRuntimeClientCall).mockClear()
+  })
+
+  function desktop() {
+    const ran = vi.fn()
+    const server = new OrcaRuntimeRpcServer({
+      runtime: new OrcaRuntimeService(),
+      methods: [
+        ...SECOND_FACTOR_METHODS,
+        defineMethod({
+          name: 'terminal.create',
+          permission: 'workspace',
+          share: 'not-shared',
+          params: null,
+          handler: () => {
+            ran()
+            return { ranHere: true }
+          }
+        })
+      ],
+      userDataPath: mkdtempSync(join(tmpdir(), 'second-factor-gate-'))
+    })
+    server['loadPairingIdentity']()
+    const forward = vi.fn()
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: admission reads only these members of the relay.
+    server['mobileDesktopRelay'] = {
+      runtimeHosts: { owns: async (id: string) => id === 'wsl-ubuntu' },
+      forward,
+      localRequestFor: () => null,
+      forwardClientCapabilities: () => {},
+      phonesChanged: () => {}
+    } as never
+    const registry = server['deviceRegistry']!
+    const socketOf = (
+      row: DeviceEntry & { token?: string },
+      over: 'relay' | 'direct',
+      framing: 'v2' | 'legacy'
+    ) =>
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the handler reads only these fields of a signed-in socket.
+      ({
+        connectionId: `socket-${row.deviceId}`,
+        device: { ...devicePrincipalOf(row), deviceToken: row.token },
+        transcriptHashB64: framing === 'v2' ? 'transcript' : null,
+        clientCapabilities: [],
+        transport:
+          over === 'relay'
+            ? {
+                transport: 'relay',
+                relayHostId: 'host',
+                relayDeviceId: row.deviceId,
+                basisConnId: 'conn',
+                credentialKind: 'resume'
+              }
+            : { transport: 'direct' }
+      }) as unknown as AuthenticatedMobileSocket
+    const call = async (
+      row: DeviceEntry,
+      method: string,
+      socket: { over: 'relay' | 'direct'; framing: 'v2' | 'legacy' },
+      extra: { executionHost?: string; params?: unknown } = {}
+    ) => {
+      const replies: { ok: boolean; result?: unknown; error?: { code: string } }[] = []
+      await server['handleWebSocketMessage'](
+        JSON.stringify({ id: `${method}-${randomUUID()}`, method, ...extra }),
+        (reply: string) => void replies.push(JSON.parse(reply)),
+        () => true,
+        undefined,
+        undefined,
+        null,
+        socketOf(row, socket.over, socket.framing)
+      )
+      return replies.at(-1)
+    }
+    return { registry, forward, ran, call }
+  }
+
+  async function verifyThroughSlot(deviceId: string) {
+    secondFactorEnrollment.attachStore(memoryStore(record()))
+    expect(await secondFactorEnrollment.verify(deviceId, codeAt(Date.now()))).toEqual({ ok: true })
+  }
+
+  it('refuses a verified device that negotiated legacy framing, before any forwarding', async () => {
+    const { registry, forward, ran, call } = desktop()
+    const laptop = registry.addDevice('Laptop', 'runtime')
+    await verifyThroughSlot(laptop.deviceId)
+    const legacy = { over: 'relay', framing: 'legacy' } as const
+    expect(await call(laptop, 'terminal.create', legacy)).toMatchObject({
+      ok: false,
+      error: { code: 'forbidden' }
+    })
+    expect(await call(laptop, 'terminal.create', legacy, { executionHost: OWN_WSL })).toMatchObject(
+      { ok: false, error: { code: 'forbidden' } }
+    )
+    expect(relayRuntimeClientCall).not.toHaveBeenCalled()
+    expect(forward).not.toHaveBeenCalled()
+    expect(ran).not.toHaveBeenCalled()
+    // The same device on v2 framing runs.
+    expect(await call(laptop, 'terminal.create', { over: 'relay', framing: 'v2' })).toMatchObject({
+      ok: true
+    })
+  })
+
+  it('refuses a gated call naming a host before relayRuntimeClientCall runs', async () => {
+    const { registry, forward, call } = desktop()
+    const laptop = registry.addDevice('Laptop', 'runtime')
+    const v2Relay = { over: 'relay', framing: 'v2' } as const
+    expect(
+      await call(laptop, 'terminal.create', v2Relay, { executionHost: OWN_WSL })
+    ).toMatchObject({ ok: false, error: { code: 'second-factor-required' } })
+    expect(relayRuntimeClientCall).not.toHaveBeenCalled()
+    // A verified device never sends secondFactor.verify to another host.
+    await verifyThroughSlot(laptop.deviceId)
+    expect(
+      await call(laptop, 'secondFactor.verify', v2Relay, {
+        executionHost: OWN_WSL,
+        params: { code: '000000' }
+      })
+    ).toMatchObject({ ok: false, error: { code: 'forbidden' } })
+    expect(relayRuntimeClientCall).not.toHaveBeenCalled()
+    expect(forward).not.toHaveBeenCalled()
+    // A direct device is not gated: its host-named call reaches the relay step.
+    await call(
+      laptop,
+      'terminal.create',
+      { over: 'direct', framing: 'legacy' },
+      {
+        executionHost: OWN_WSL
+      }
+    )
+    expect(relayRuntimeClientCall).toHaveBeenCalledTimes(1)
+  })
+})

@@ -41,6 +41,7 @@ import {
 } from '../../../bots/team-share/teammate-call-admission'
 import { rpcCallContext } from '../rpc-call-context'
 import { teammateHomeFirst } from '../../../bots/team-share/teammate-home-first'
+import { refuseRelayPairedCall } from '../server/pairing/second-factor/second-factor-gate'
 
 const HOST_WINDOW_REFUSAL =
   "A teammate's pages and navigation stay on their own computer, never on the host's window."
@@ -62,6 +63,18 @@ export function admitRpcRequest<M extends RpcMethod | RpcStreamingMethod>(
   const reject = (rejected: RpcResponse) => ({ rejected })
   const method = registry.get(rawRequest.method)
   const callerScope = pinnedCallerScope ?? options?.callerScope ?? OWNER_RPC_CALLER_SCOPE
+  // The websocket path runs this before any forwarding; here it covers every path to admission.
+  const relayRefusal = refuseRelayPairedCall(
+    { relayPaired: options?.relayPaired, framing: options?.framing },
+    {
+      deviceId: options?.pairedDeviceId,
+      method: rawRequest.method,
+      executionHost: rawRequest.executionHost
+    }
+  )
+  if (relayRefusal) {
+    return reject(errorResponse(rawRequest.id, meta, ...relayRefusal))
+  }
   const denial = denyRpcMethodForCaller(
     callerScope,
     rawRequest.method,
