@@ -27,8 +27,12 @@ import {
 const RELAY_PROVIDER_INSTALL_WAIT_MS = 15_000
 
 export class RuntimeRpcMobilePairing extends RuntimeRpcBotShareOffers {
-  /** Gates every relay access link mint; default deny until startup wires the "Allow remote access" flag. */
-  remoteAccessGate: () => boolean = () => false
+  // Gates every relay access link mint; default deny until startup wires "Allow remote access".
+  private remoteAccessGate: () => boolean = () => false
+
+  setRemoteAccessGate(gate: () => boolean): void {
+    this.remoteAccessGate = gate
+  }
 
   protected override ownerPairingAdmin(): PairingAdminRpcContext {
     return createOwnerPairingAdminContext({
@@ -209,15 +213,7 @@ export class RuntimeRpcMobilePairing extends RuntimeRpcBotShareOffers {
         relayFailure
       }
     }
-    if (!this.mobileRelayPairingProvider && this.mobileRelayPairingProviderInstaller) {
-      // Bounded: the install waits for the persisted proxy, which has no time limit of its own.
-      await withTimeout(
-        this.mobileRelayPairingProviderInstaller(),
-        RELAY_PROVIDER_INSTALL_WAIT_MS,
-        undefined
-      )
-    }
-    const relayProvider = this.mobileRelayPairingProvider
+    const relayProvider = await this.installedRelayProvider()
     if (!relayProvider) {
       return refuseAutomaticWithoutRelay({
         code: 'relay_provider_unavailable',
@@ -292,17 +288,20 @@ export class RuntimeRpcMobilePairing extends RuntimeRpcBotShareOffers {
   /** Test-only, dev builds (runtime-relay-endpoint.ts): a paired-desktop offer with a Relay invite. */
   withTestRelayInvite<T extends { pairingUrl: string; deviceId: string }>(offer: T) {
     return withTestRelayInvite(offer, {
-      provider: async () => {
-        const install = this.mobileRelayPairingProviderInstaller
-        if (!this.mobileRelayPairingProvider && install) {
-          await withTimeout(install(), RELAY_PROVIDER_INSTALL_WAIT_MS, undefined)
-        }
-        return this.mobileRelayPairingProvider
-      },
+      provider: () => this.installedRelayProvider(),
       bind: (deviceId, binding) => this.setRelayDeviceBinding(deviceId, binding),
       retain: (deviceId, binding) => this.queueOrRetainRelayDeviceRevoke(deviceId, binding),
       remoteAccessEnabled: () => this.remoteAccessGate()
     })
+  }
+
+  private async installedRelayProvider(): Promise<MobileRelayPairingProvider | null> {
+    const install = this.mobileRelayPairingProviderInstaller
+    if (!this.mobileRelayPairingProvider && install) {
+      // Bounded: the install waits for the persisted proxy, which has no time limit of its own.
+      await withTimeout(install(), RELAY_PROVIDER_INSTALL_WAIT_MS, undefined)
+    }
+    return this.mobileRelayPairingProvider
   }
 
   protected relayPairingRequestSuperseded(): PairingOfferUnavailable {

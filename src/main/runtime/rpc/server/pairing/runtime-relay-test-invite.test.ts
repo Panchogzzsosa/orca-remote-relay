@@ -128,7 +128,7 @@ it('keeps a desktop paired from a v3 Relay offer at runtime scope once it signs 
   })
   await server.start()
   try {
-    server.remoteAccessGate = () => true
+    server.setRemoteAccessGate(() => true)
     server.setMobileRelayPairingProvider({
       createPairingRelay: (relayDeviceId) =>
         Promise.resolve({

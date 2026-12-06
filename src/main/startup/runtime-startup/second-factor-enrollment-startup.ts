@@ -55,10 +55,9 @@ export async function startSecondFactorEnrollment(
     connections: relayConnections,
     isSecureStorageAvailable
   })
-  registerSecondFactorEnrollmentHandlers(enrollment, loaded)
   const { runtimeRpc } = remoteAccess
   const control = new RemoteAccessControl({
-    enrollmentStatus: async () => enrollment.status(),
+    enrollmentStatus: () => enrollment.status(),
     testSwitchOn: runtimeRelayPairingTestSwitchOn,
     relayStatus: remoteAccess.relayStatus,
     settings: remoteAccess.settings,
@@ -68,7 +67,17 @@ export async function startSecondFactorEnrollment(
     }
   })
   // Set before the server starts, so no relay access link is minted while the flag is off.
-  runtimeRpc.remoteAccessGate = () => control.mayMintAccessLink()
+  runtimeRpc.setRemoteAccessGate(() => control.mayMintAccessLink())
+  registerSecondFactorEnrollmentHandlers(
+    {
+      status: () => enrollment.status(),
+      enroll: () => enrollment.enroll(),
+      confirm: (code) => enrollment.confirm(code),
+      // R15b1-9: a reset also turns remote access off and revokes its relay grants.
+      reset: () => control.resetEnrollment(() => enrollment.reset())
+    },
+    loaded
+  )
   registerRemoteAccessHandlers(control, loaded)
   await loaded
 }

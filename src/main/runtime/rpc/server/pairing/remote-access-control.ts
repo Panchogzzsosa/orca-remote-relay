@@ -3,7 +3,10 @@ import type {
   RemoteAccessEnableResult,
   RemoteAccessStatus
 } from '../../../../../shared/remote-runtime/pairing/remote-access-contract'
-import type { SecondFactorEnrollmentStatus } from '../../../../../shared/remote-runtime/pairing/second-factor-enrollment-contract'
+import type {
+  SecondFactorEnrollmentStatus,
+  SecondFactorResetResult
+} from '../../../../../shared/remote-runtime/pairing/second-factor-enrollment-contract'
 import type { MobileRelayStatusDetail } from '../../../../../shared/remote-runtime/relay/mobile-relay-status'
 import type { GlobalSettings } from '../../../../../shared/settings/global-settings-types'
 import type { DeviceEntry } from './device-entry'
@@ -13,8 +16,8 @@ export type RemoteAccessDevice = Pick<DeviceEntry, 'deviceId' | 'scope' | 'relay
 type RemoteAccessSetting = Pick<GlobalSettings, 'remoteAccessEnabled'>
 
 export type RemoteAccessControlDeps = {
-  /** Read as is (15a): storage and supported are never recomputed here. */
-  enrollmentStatus: () => Promise<SecondFactorEnrollmentStatus>
+  /** 15a's SecondFactorEnrollment.status(), read as is: storage and supported are never recomputed here. */
+  enrollmentStatus: () => SecondFactorEnrollmentStatus
   testSwitchOn: () => boolean
   relayStatus: () => MobileRelayStatusDetail
   /** The app settings store; null before it loads. */
@@ -43,13 +46,17 @@ export class RemoteAccessControl {
     this.log = deps.log ?? ((line) => console.info(line))
   }
 
-  /** The gate on every relay access link mint; closed from the moment turn-off starts. */
+  /** R15b1-8, checked at each mint: the flag on, no turn-off running, and a current enrollment. */
   mayMintAccessLink(): boolean {
-    return !this.disabling && this.flag()
+    if (this.disabling || !this.flag()) {
+      return false
+    }
+    const enrollment = this.deps.enrollmentStatus()
+    return enrollment.enrolled && enrollment.storage === 'ready'
   }
 
   async status(): Promise<RemoteAccessStatus> {
-    const enrollment = await this.deps.enrollmentStatus()
+    const enrollment = this.deps.enrollmentStatus()
     return {
       available: this.deps.testSwitchOn(),
       supported: enrollment.supported,
@@ -90,17 +97,10 @@ export class RemoteAccessControl {
       }
       this.disabling = true
       try {
-        let revoked = 0
-        for (let pass = 0; pass < REVOKE_PASSES; pass++) {
-          const result = this.revokeRelayGrants()
-          if (result.failed > 0) {
-            this.log(`[remote-access] turn off failed: ${result.failed} relay grant(s) not revoked`)
-            return { ok: false, reason: 'revoke-failed', failed: result.failed }
-          }
-          revoked += result.revoked
-          if (result.revoked === 0) {
-            break
-          }
+        const { revoked, failed } = this.revokeRelayGrants()
+        if (failed > 0) {
+          this.log(`[remote-access] turn off failed: ${failed} relay grant(s) not revoked`)
+          return { ok: false, reason: 'revoke-failed', failed }
         }
         try {
           await settings.updateSettingsAndFlush({ remoteAccessEnabled: false })
@@ -116,13 +116,41 @@ export class RemoteAccessControl {
     })
   }
 
+  /** R15b1-9: the 15a reset; with the flag on, it goes off first (fail closed), then the grants, then the enrollment. */
+  resetEnrollment(reset: () => Promise<SecondFactorResetResult>): Promise<SecondFactorResetResult> {
+    return this.enqueue(async () => {
+      const settings = this.deps.settings()
+      if (!settings || !this.flag()) {
+        return reset()
+      }
+      this.disabling = true
+      try {
+        try {
+          await settings.updateSettingsAndFlush({ remoteAccessEnabled: false })
+        } catch {
+          this.log('[remote-access] reset refused: save-failed')
+          return { ok: false, reason: 'reset-failed' }
+        }
+        const { failed } = this.revokeRelayGrants()
+        const result = await reset()
+        if (!result.ok || failed === 0) {
+          return result
+        }
+        this.log(`[remote-access] reset: ${failed} relay grant(s) not revoked`)
+        return { ok: false, reason: 'revoke-failed', failed }
+      } finally {
+        this.disabling = false
+      }
+    })
+  }
+
   private async enableRefusal(): Promise<
     Extract<RemoteAccessEnableResult, { ok: false }>['reason'] | null
   > {
     if (!this.deps.testSwitchOn()) {
       return 'test-switch-off'
     }
-    const enrollment = await this.deps.enrollmentStatus()
+    const enrollment = this.deps.enrollmentStatus()
     if (!enrollment.supported) {
       return 'platform-unsupported'
     }
@@ -133,6 +161,18 @@ export class RemoteAccessControl {
   }
 
   private revokeRelayGrants(): { revoked: number; failed: number } {
+    let revoked = 0
+    for (let pass = 0; pass < REVOKE_PASSES; pass++) {
+      const result = this.revokeRelayGrantsOnce()
+      revoked += result.revoked
+      if (result.failed > 0 || result.revoked === 0) {
+        return { revoked, failed: result.failed }
+      }
+    }
+    return { revoked, failed: 0 }
+  }
+
+  private revokeRelayGrantsOnce(): { revoked: number; failed: number } {
     let listed: readonly RemoteAccessDevice[]
     try {
       listed = this.deps.grants.list()

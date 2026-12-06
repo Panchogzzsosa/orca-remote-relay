@@ -45,7 +45,11 @@ export type SecondFactorConfirmResult =
         | 'platform-unsupported'
     }
 
-export type SecondFactorResetResult = { ok: true } | { ok: false; reason: 'reset-failed' }
+export type SecondFactorResetResult =
+  | { ok: true }
+  | { ok: false; reason: 'reset-failed' }
+  // R15b1-9: the reset went through and remote access is off; retry the revoke with remoteAccess:disable.
+  | { ok: false; reason: 'revoke-failed'; failed: number }
 
 // The bound only stops oversized input; the code itself is checked against the pending seed.
 export const SecondFactorConfirmRequestSchema = lazyZodSchema(() =>
