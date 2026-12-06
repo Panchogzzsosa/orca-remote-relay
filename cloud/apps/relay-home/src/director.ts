@@ -5,17 +5,20 @@ import {
 } from '@orca-cloud/relay-contract/director-messages'
 import { RELAY_PROTOCOL_LIMITS } from '@orca-cloud/relay-contract/protocol-limits'
 import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { RELAY_HOME_ASSIGNMENT_EPOCH } from './assignment-epoch.js'
 
 // Routing only: the director names this relay as the cell. It does not check the
 // resume token; admission happens on the socket (controller ruling R4).
 export function createDirectorRoutes(args: { publicOrigin: string; now: () => number }): Hono {
   const app = new Hono()
-  app.post('/v1/resolve', async (context) => {
-    const declaredLength = Number(context.req.header('content-length') ?? 0)
-    if (declaredLength > RELAY_PROTOCOL_LIMITS.maxHttpBodyBytes) {
-      return context.json({ error: 'request_too_large' }, 413)
-    }
+  // bodyLimit checks a declared content-length and also counts a chunked body as it
+  // streams, so a body with no declared length cannot exceed the limit either.
+  const limit = bodyLimit({
+    maxSize: RELAY_PROTOCOL_LIMITS.maxHttpBodyBytes,
+    onError: (context) => context.json({ error: 'request_too_large' }, 413)
+  })
+  app.post('/v1/resolve', limit, async (context) => {
     // Malformed JSON is a bad request, the same as a body that fails the schema.
     const body = ResolveRequestSchema.safeParse(await context.req.json().catch(() => null))
     if (!body.success) {

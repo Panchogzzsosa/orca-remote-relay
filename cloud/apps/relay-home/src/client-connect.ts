@@ -103,11 +103,14 @@ function admit(
   deps.log(`relay-home: client-admitted relayHostId=${relayHostId} kind=${admission.kind}`)
 }
 
-// Resume first: it is a read. Only a bearer that is not a live resume credential is
-// tried as an invite, and only after the dialed host is live; consumeInvite then
-// consumes it only if it is bound to that host. So an offline or misdialed host never
-// burns an invite. The one remaining window, a crash right after the consume, is
-// accepted for v1 (controller ruling C2).
+// Order (rulings C2, F1, F2):
+// 1. Resume (a read): it must be bound to the dialed host; an offline host is 4404; it
+//    must be owned by the live host's owner.
+// 2. Invite: a bearer with no live invite for this host is 4401 whatever the host's
+//    state, so an unknown bearer learns nothing about presence. A matching invite at
+//    an offline host is 4404 and stays unconsumed. Only at a live host is it consumed,
+//    and only if its owner is the live host's owner.
+// The remaining window, a crash right after the consume, is accepted for v1.
 function findCredential(
   bearer: string,
   relayHostId: string,
@@ -120,13 +123,27 @@ function findCredential(
     if (resume.relayHostId !== relayHostId) {
       return null
     }
-    return deps.sessions.isLive(relayHostId) ? { kind: 'resume', binding: resume } : 'host-offline'
+    const owner = liveHostOwner(relayHostId, deps)
+    if (owner === null) {
+      return 'host-offline'
+    }
+    return resume.ownerSub === owner ? { kind: 'resume', binding: resume } : null
   }
-  if (!deps.sessions.isLive(relayHostId)) {
+  if (!deps.store.findLiveInvite(presentedHash, relayHostId, nowMs)) {
+    return null
+  }
+  const owner = liveHostOwner(relayHostId, deps)
+  if (owner === null) {
     return 'host-offline'
   }
-  const invite = deps.store.consumeInvite({ presentedHash, relayHostId, nowMs })
+  const invite = deps.store.consumeInvite({ presentedHash, relayHostId, ownerSub: owner, nowMs })
   return invite ? { kind: 'invite', binding: invite } : null
+}
+
+function liveHostOwner(relayHostId: string, deps: ClientConnectDeps): string | null {
+  return deps.sessions.isLive(relayHostId)
+    ? (deps.sessions.get(relayHostId)?.identity.userId ?? null)
+    : null
 }
 
 function reject(

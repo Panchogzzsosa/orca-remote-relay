@@ -39,8 +39,8 @@ describe('HomeRelayCredentialStore', () => {
     })
   }
 
-  function consume(presentedHash: string, nowMs: number) {
-    return store.consumeInvite({ presentedHash, relayHostId: 'host-1', nowMs })
+  function consume(presentedHash: string, nowMs: number, ownerSub = OWNER) {
+    return store.consumeInvite({ presentedHash, relayHostId: 'host-1', ownerSub, nowMs })
   }
 
   it('persists the hash and never the plaintext bearer', () => {
@@ -115,11 +115,54 @@ describe('HomeRelayCredentialStore', () => {
   it('refuses an invite presented for another host without consuming it', () => {
     provision({ kind: 'invite', credentialHash: INVITE_HASH })
     expect(
-      store.consumeInvite({ presentedHash: INVITE_HASH, relayHostId: 'host-2', nowMs: 1 })
+      store.consumeInvite({
+        presentedHash: INVITE_HASH,
+        relayHostId: 'host-2',
+        ownerSub: OWNER,
+        nowMs: 1
+      })
     ).toBeNull()
-    expect(
+    expect(consume(INVITE_HASH, 1)).not.toBeNull()
+  })
+
+  it('refuses an invite presented for another owner without consuming it', () => {
+    provision({ kind: 'invite', credentialHash: INVITE_HASH })
+    expect(consume(INVITE_HASH, 1, 'someone-else')).toBeNull()
+    expect(consume(INVITE_HASH, 1)).not.toBeNull()
+  })
+
+  it('refuses to provision a host under a second owner', () => {
+    provision()
+    expect(() => provision({ credentialHash: 'second', ownerSub: 'someone-else' })).toThrow()
+    expect(() => provision({ credentialHash: 'third', kind: 'invite' })).not.toThrow()
+  })
+
+  describe('findLiveInvite', () => {
+    it('reads a live invite for its host without consuming it', () => {
+      provision({ kind: 'invite', credentialHash: INVITE_HASH, expiresAtMs: 10 })
+      const found = store.findLiveInvite(INVITE_HASH, 'host-1', 10)
+      expect(found).toEqual({
+        relayHostId: 'host-1',
+        credentialVersion: 1,
+        expiresAtMs: 10,
+        ownerSub: OWNER
+      })
+      expect(store.findLiveInvite(INVITE_HASH, 'host-1', 10)).toEqual(found)
+      expect(consume(INVITE_HASH, 10)).not.toBeNull()
+    })
+
+    it('finds nothing for another host, an expired, consumed, revoked or resume row', () => {
+      provision({ kind: 'invite', credentialHash: INVITE_HASH, expiresAtMs: 10 })
+      provision({ credentialHash: RESUME_HASH })
+      expect(store.findLiveInvite(INVITE_HASH, 'host-2', 1)).toBeNull()
+      expect(store.findLiveInvite(INVITE_HASH, 'host-1', 11)).toBeNull()
+      expect(store.findLiveInvite(RESUME_HASH, 'host-1', 1)).toBeNull()
       consume(INVITE_HASH, 1)
-    ).not.toBeNull()
+      expect(store.findLiveInvite(INVITE_HASH, 'host-1', 1)).toBeNull()
+      provision({ kind: 'invite', credentialHash: 'revoked-invite' })
+      store.revoke('host-1')
+      expect(store.findLiveInvite('revoked-invite', 'host-1', 1)).toBeNull()
+    })
   })
 
   it('refuses an expired invite without consuming it', () => {

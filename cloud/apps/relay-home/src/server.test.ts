@@ -1,7 +1,9 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { RELAY_CLOSE_CODE } from '@orca-cloud/relay-contract/close-codes'
 import {
   HostChallengeSchema,
@@ -10,6 +12,7 @@ import {
 } from '@orca-cloud/relay-contract/control-messages'
 import { RelayHelloSchema } from '@orca-cloud/relay-contract/credential-messages'
 import { ResolveResponseSchema } from '@orca-cloud/relay-contract/director-messages'
+import { RELAY_PROTOCOL_LIMITS } from '@orca-cloud/relay-contract/protocol-limits'
 import { buildHostProofMacInput } from '@orca-cloud/relay-contract/host-proof-transcript'
 import nacl from 'tweetnacl'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -222,11 +225,19 @@ describe('home relay server', () => {
     })
   }
 
-  async function connectHost(keys: HostKeys): Promise<Peer> {
+  // Sends the hello and returns once the challenge arrives, without answering it.
+  async function helloHost(
+    keys: HostKeys,
+    extra: Record<string, unknown> = {}
+  ): Promise<{ host: Peer; challenge: HostChallenge }> {
     const host = open('/v1/host/control', { authorization: `Bearer ${GOOD_TOKEN}` })
     await host.until(() => host.socket.readyState === WebSocket.OPEN, 'host open')
-    host.socket.send(hostHello(keys))
+    host.socket.send(hostHello(keys, extra))
     const challenge = HostChallengeSchema.parse(strip(await host.frame(0), 'host-challenge'))
+    return { host, challenge }
+  }
+
+  function answerHost(host: Peer, challenge: HostChallenge, keys: HostKeys): void {
     host.socket.send(
       JSON.stringify({
         type: 'host-challenge-ack',
@@ -234,7 +245,44 @@ describe('home relay server', () => {
         proofB64: answerChallenge(challenge, keys)
       })
     )
+  }
+
+  async function connectHost(keys: HostKeys): Promise<Peer> {
+    const { host, challenge } = await helloHost(keys)
+    answerHost(host, challenge, keys)
     return host
+  }
+
+  // Writes a credential row directly, bypassing provision's one-owner-per-host rule,
+  // to stand in for a row that rule would reject (defense in depth for F1).
+  function insertForeignOwnerRow(
+    relayHostId: string,
+    kind: 'invite' | 'resume',
+    bearer: string,
+    ownerSub: string
+  ): void {
+    const db = new DatabaseSync(join(dir, 'relay.sqlite'))
+    try {
+      db.prepare(
+        `INSERT INTO credentials
+           (credential_hash, relay_host_id, kind, owner_sub, credential_version, expires_at_ms)
+         VALUES (?, ?, ?, ?, 99, ?)`
+      ).run(hashBearer(bearer), relayHostId, kind, ownerSub, Date.now() + DAY_MS)
+    } finally {
+      db.close()
+    }
+  }
+
+  function inviteConsumed(bearer: string): boolean {
+    const db = new DatabaseSync(join(dir, 'relay.sqlite'))
+    try {
+      const row = db
+        .prepare('SELECT consumed FROM credentials WHERE credential_hash = ?')
+        .get(hashBearer(bearer)) as { consumed: number }
+      return Number(row.consumed) === 1
+    } finally {
+      db.close()
+    }
   }
 
   async function dialClient(
@@ -273,6 +321,31 @@ describe('home relay server', () => {
     })
     expect(response.status).toBe(200)
     expect(ResolveResponseSchema.parse(await response.json()).cellUrl).toBe(ORIGIN)
+  })
+
+  it('refuses a chunked /v1/resolve body over the limit with 413', async () => {
+    const status = await new Promise<number>((resolve, reject) => {
+      const request = httpRequest(
+        {
+          host: '127.0.0.1',
+          port: server.port(),
+          path: '/v1/resolve',
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'transfer-encoding': 'chunked' }
+        },
+        (response) => {
+          response.resume()
+          resolve(response.statusCode ?? 0)
+        }
+      )
+      request.on('error', reject)
+      const chunk = 'x'.repeat(1024)
+      for (let sent = 0; sent <= RELAY_PROTOCOL_LIMITS.maxHttpBodyBytes; sent += chunk.length) {
+        request.write(chunk)
+      }
+      request.end()
+    })
+    expect(status).toBe(413)
   })
 
   describe('host control', () => {
@@ -391,6 +464,54 @@ describe('home relay server', () => {
       expect(second.closed).toBeNull()
     })
 
+    it('decides rebind at activation: a session replaced mid-proof is not inherited', async () => {
+      const keys = newHostKeys()
+      provisionHost(keys)
+      const original = await connectHost(keys)
+      const originalAck = HostHelloAckSchema.parse(
+        strip(await original.frame(1), 'host-hello-ack')
+      )
+      // A resume hello presents the original secret, then waits mid-proof.
+      const resuming = await helloHost(keys, {
+        controlResumeSecret: originalAck.controlResumeSecret,
+        previousGeneration: originalAck.generation
+      })
+      // A fresh hello completes first and replaces the original session.
+      const fresh = await connectHost(keys)
+      const freshAck = HostHelloAckSchema.parse(strip(await fresh.frame(1), 'host-hello-ack'))
+      expect(freshAck.generation).toBe(2)
+      // Now the resuming host answers. The session it asked to resume is gone.
+      answerHost(resuming.host, resuming.challenge, keys)
+      const resumedAck = HostHelloAckSchema.parse(
+        strip(await resuming.host.frame(1), 'host-hello-ack')
+      )
+      expect(resumedAck.generation).toBe(3)
+      expect(resumedAck.controlResumeSecret).not.toBe(freshAck.controlResumeSecret)
+      expect(resumedAck.controlResumeSecret).not.toBe(originalAck.controlResumeSecret)
+      expect(sessions.size).toBe(1)
+      expect(sessions.get(keys.relayHostId)?.generation).toBe(3)
+    })
+
+    it('keeps generation and secret on a real rebind', async () => {
+      const keys = newHostKeys()
+      provisionHost(keys)
+      const original = await connectHost(keys)
+      const originalAck = HostHelloAckSchema.parse(
+        strip(await original.frame(1), 'host-hello-ack')
+      )
+      const resuming = await helloHost(keys, {
+        controlResumeSecret: originalAck.controlResumeSecret,
+        previousGeneration: originalAck.generation
+      })
+      answerHost(resuming.host, resuming.challenge, keys)
+      const resumedAck = HostHelloAckSchema.parse(
+        strip(await resuming.host.frame(1), 'host-hello-ack')
+      )
+      expect(resumedAck.generation).toBe(originalAck.generation)
+      expect(resumedAck.controlResumeSecret).toBe(originalAck.controlResumeSecret)
+      expect(sessions.size).toBe(1)
+    })
+
     it('removes the session when the host leaves', async () => {
       const keys = newHostKeys()
       provisionHost(keys)
@@ -500,12 +621,59 @@ describe('home relay server', () => {
       expect(sessions.clientCount(keys.relayHostId)).toBe(0)
     })
 
+    it('refuses a resume credential whose owner is not the live host owner', async () => {
+      const keys = await liveHost()
+      const bearer = newBearer()
+      insertForeignOwnerRow(keys.relayHostId, 'resume', bearer, 'user-A')
+      const client = await dialClient(keys.relayHostId, bearer)
+      expect(strip(await client.frame(0), 'relay-hello')).toEqual({
+        ok: false,
+        code: RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL
+      })
+      expect((await client.close()).code).toBe(RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL)
+      expect(sessions.clientCount(keys.relayHostId)).toBe(0)
+    })
+
+    it('refuses an invite owned by someone other than the host owner, unconsumed', async () => {
+      const keys = await liveHost()
+      const bearer = newBearer()
+      insertForeignOwnerRow(keys.relayHostId, 'invite', bearer, 'user-A')
+      const client = await dialClient(keys.relayHostId, bearer)
+      expect((await client.close()).code).toBe(RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL)
+      expect(sessions.clientCount(keys.relayHostId)).toBe(0)
+      expect(inviteConsumed(bearer)).toBe(false)
+    })
+
+    it('refuses an unknown bearer with 4401 whether the host is offline or online', async () => {
+      const keys = newHostKeys()
+      provisionHost(keys)
+      const offline = await dialClient(keys.relayHostId, newBearer())
+      expect(strip(await offline.frame(0), 'relay-hello')).toEqual({
+        ok: false,
+        code: RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL
+      })
+      expect((await offline.close()).code).toBe(RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL)
+      const host = await connectHost(keys)
+      await host.frame(1)
+      const online = await dialClient(keys.relayHostId, newBearer())
+      expect(strip(await online.frame(0), 'relay-hello')).toEqual({
+        ok: false,
+        code: RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL
+      })
+      expect((await online.close()).code).toBe(RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL)
+    })
+
     it('keeps an invite dialed at an offline host; it works once the host is up', async () => {
       const keys = newHostKeys()
       provisionHost(keys)
       const invite = provisionClient(keys.relayHostId, 'invite')
       const early = await dialClient(keys.relayHostId, invite)
+      expect(strip(await early.frame(0), 'relay-hello')).toEqual({
+        ok: false,
+        code: RELAY_CLOSE_CODE.HOST_OFFLINE
+      })
       expect((await early.close()).code).toBe(RELAY_CLOSE_CODE.HOST_OFFLINE)
+      expect(inviteConsumed(invite)).toBe(false)
       const host = await connectHost(keys)
       await host.frame(1)
       const later = await dialClient(keys.relayHostId, invite)

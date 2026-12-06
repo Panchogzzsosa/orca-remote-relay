@@ -1,5 +1,6 @@
 import { ResolveResponseSchema } from '@orca-cloud/relay-contract/director-messages'
 import { ASSIGNMENT_LIMITS } from '@orca-cloud/relay-contract/assignment-invariants'
+import { RELAY_PROTOCOL_LIMITS } from '@orca-cloud/relay-contract/protocol-limits'
 import { describe, expect, it } from 'vitest'
 import { RELAY_HOME_ASSIGNMENT_EPOCH } from './assignment-epoch.js'
 import { createDirectorRoutes } from './director.js'
@@ -51,6 +52,30 @@ describe('director resolve', () => {
       const response = await post(body)
       expect(response.status).toBe(400)
     }
+  })
+
+  it('refuses an oversized chunked body that declares no length', async () => {
+    const app = createDirectorRoutes({ publicOrigin: ORIGIN, now: () => NOW })
+    const oversized = new TextEncoder().encode(
+      JSON.stringify({ ...validBody, pad: 'x'.repeat(RELAY_PROTOCOL_LIMITS.maxHttpBodyBytes) })
+    )
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let offset = 0; offset < oversized.length; offset += 512) {
+          controller.enqueue(oversized.subarray(offset, offset + 512))
+        }
+        controller.close()
+      }
+    })
+    const request = new Request('http://relay.test/v1/resolve', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body,
+      duplex: 'half'
+    } as RequestInit)
+    expect(request.headers.get('content-length')).toBeNull()
+    const response = await app.request(request)
+    expect(response.status).toBe(413)
   })
 
   it('refuses an oversized body', async () => {

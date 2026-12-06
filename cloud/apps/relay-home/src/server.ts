@@ -13,7 +13,7 @@ import type { HomeRelayCredentialStore } from './credential-store.js'
 import { createDirectorRoutes } from './director.js'
 import { runHostControl } from './host-control.js'
 import { HostSessionRegistry } from './host-session.js'
-import { OrcaIdentityError, type OrcaIdentity } from './orca-identity.js'
+import type { OrcaIdentity } from './orca-identity.js'
 
 // Same cap as the desktop's control socket (relay-control-socket-factory.ts maxPayload).
 const HOST_CONTROL_MAX_PAYLOAD = 64 * 1024
@@ -101,14 +101,11 @@ export function createHomeRelayServer(args: {
           runHostControl(webSocket, identity, deps)
         })
       },
-      (error: unknown) => {
-        // Never log the error: identity errors are fixed, but anything else might carry
-        // token text. A non-identity failure (e.g. JWKS unreachable) is a 503, not a 401.
-        const refused = error instanceof OrcaIdentityError
-        args.log(
-          `relay-home: host-${refused ? 'refused' : 'identity-unavailable'} relayHostId=- kind=host`
-        )
-        rejectUpgrade(socket, refused ? 401 : 503, refused ? 'Unauthorized' : 'Service Unavailable')
+      () => {
+        // verifyOrcaAccessToken turns every failure into OrcaIdentityError, so a refusal
+        // is always a 401. The error itself is never logged.
+        args.log('relay-home: host-refused relayHostId=- kind=host')
+        rejectUpgrade(socket, 401, 'Unauthorized')
       }
     )
   }

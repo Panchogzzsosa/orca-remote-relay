@@ -65,6 +65,15 @@ export class HomeRelayCredentialStore {
     if (args.ownerSub.length === 0) {
       throw new Error('credential owner must be non-empty')
     }
+    // One owner per host: a host's credentials all belong to the account that owns it.
+    const foreign = this.db
+      .prepare(
+        'SELECT 1 AS found FROM credentials WHERE relay_host_id = ? AND owner_sub <> ? LIMIT 1'
+      )
+      .get(args.relayHostId, args.ownerSub)
+    if (foreign !== undefined) {
+      throw new Error('relay host already belongs to another owner')
+    }
     this.db
       .prepare(
         `INSERT INTO credentials
@@ -92,21 +101,38 @@ export class HomeRelayCredentialStore {
     return row ? toBinding(row) : null
   }
 
+  // Read-only: the live, unconsumed invite for this hash and host, or null.
+  findLiveInvite(
+    presentedHash: string,
+    relayHostId: string,
+    nowMs: number
+  ): HomeRelayCredentialBinding | null {
+    const row = this.db
+      .prepare(
+        `SELECT ${BINDING_COLUMNS} FROM credentials
+         WHERE credential_hash = ? AND relay_host_id = ? AND kind = 'invite' AND consumed = 0
+           AND revoked = 0 AND expires_at_ms >= ?`
+      )
+      .get(presentedHash, relayHostId, nowMs) as BindingRow | undefined
+    return row ? toBinding(row) : null
+  }
+
   // Atomic: the UPDATE flips consumed only if still unconsumed, so concurrent
-  // presenters cannot both succeed. An invite presented for another host is left
-  // unconsumed, so a misdial does not burn it.
+  // presenters cannot both succeed. An invite presented for another host or owner is
+  // left unconsumed, so a misdial does not burn it.
   consumeInvite(args: {
     presentedHash: string
     relayHostId: string
+    ownerSub: string
     nowMs: number
   }): HomeRelayCredentialBinding | null {
     const result = this.db
       .prepare(
         `UPDATE credentials SET consumed = 1
-         WHERE credential_hash = ? AND relay_host_id = ? AND kind = 'invite' AND consumed = 0
-           AND revoked = 0 AND expires_at_ms >= ?`
+         WHERE credential_hash = ? AND relay_host_id = ? AND owner_sub = ? AND kind = 'invite'
+           AND consumed = 0 AND revoked = 0 AND expires_at_ms >= ?`
       )
-      .run(args.presentedHash, args.relayHostId, args.nowMs)
+      .run(args.presentedHash, args.relayHostId, args.ownerSub, args.nowMs)
     if (Number(result.changes) !== 1) {
       return null
     }

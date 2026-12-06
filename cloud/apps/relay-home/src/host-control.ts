@@ -70,7 +70,8 @@ export function runHostControl(
         refuse(relayHostId, 'host not provisioned')
         return
       }
-      const rebind = deps.sessions.isRebind({
+      // Only what the transcript says; activate decides the rebind again (F3).
+      const resumeRequested = deps.sessions.isRebind({
         relayHostId,
         identity,
         controlResumeSecret: hello.data.controlResumeSecret
@@ -82,7 +83,7 @@ export function runHostControl(
         hostPublicKey,
         assignmentEpoch: hello.data.assignmentEpoch,
         previousGeneration: hello.data.previousGeneration,
-        resumeRequested: rebind,
+        resumeRequested,
         nowMs: deps.now()
       })
       sendTypedFrame(socket, 'host-challenge', challenge.frame)
@@ -97,7 +98,7 @@ export function runHostControl(
             refuse(relayHostId, 'invalid host proof')
             return
           }
-          activate(socket, identity, relayHostId, rebind, deps)
+          activate(socket, identity, relayHostId, hello.data.controlResumeSecret, deps)
         }),
         () => refuse(relayHostId, 'host proof timeout')
       )
@@ -110,7 +111,7 @@ function activate(
   socket: WebSocket,
   identity: OrcaIdentity,
   relayHostId: string,
-  rebind: boolean,
+  presentedResumeSecret: string | undefined,
   deps: HostControlDeps
 ): void {
   if (socket.readyState !== socket.OPEN) {
@@ -122,7 +123,14 @@ function activate(
     closeControlSocket(socket, RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL, 'host not provisioned')
     return
   }
+  // Decided now, against the session that is current at activation: another hello may
+  // have replaced the one this host asked to resume while its proof was in flight.
   const previous = deps.sessions.get(relayHostId)
+  const rebind = deps.sessions.isRebind({
+    relayHostId,
+    identity,
+    controlResumeSecret: presentedResumeSecret
+  })
   const generation = deps.sessions.nextGeneration(relayHostId, rebind)
   const controlResumeSecret =
     rebind && previous ? previous.controlResumeSecret : randomBytes(32).toString('base64url')
