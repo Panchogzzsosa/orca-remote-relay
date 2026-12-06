@@ -58,8 +58,10 @@ export class HomeRelayCredentialStore {
         expires_at_ms INTEGER NOT NULL,
         consumed INTEGER NOT NULL DEFAULT 0,
         revoked INTEGER NOT NULL DEFAULT 0,
-        -- A host row has no relay device; every client row has one.
-        CHECK ((kind = 'host') = (relay_device_id IS NULL))
+        -- A host row has no relay device; every client row has one, 1 to 128 characters
+        -- (relay-contract OpaqueIdSchema).
+        CHECK ((kind = 'host') = (relay_device_id IS NULL)),
+        CHECK (relay_device_id IS NULL OR length(relay_device_id) BETWEEN 1 AND 128)
       );
       CREATE INDEX IF NOT EXISTS credentials_relay_host_id ON credentials (relay_host_id);
     `)

@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { HomeRelayCredentialStore } from './credential-store.js'
 
@@ -254,6 +255,44 @@ describe('HomeRelayCredentialStore', () => {
       provisionHost()
       store.revoke('host-1')
       expect(store.hasLiveHostCredential('host-1', OWNER, 1)).toBe(false)
+    })
+  })
+
+  // Raw inserts that bypass provision's JS guard, so only the table's CHECK decides.
+  describe('database constraints', () => {
+    function insertRaw(kind: string, relayDeviceId: string | null, credentialHash: string): void {
+      const db = new DatabaseSync(file)
+      try {
+        db.prepare(
+          `INSERT INTO credentials
+             (credential_hash, relay_host_id, kind, owner_sub, relay_device_id,
+              credential_version, expires_at_ms)
+           VALUES (?, 'host-1', ?, ?, ?, 1, ?)`
+        ).run(credentialHash, kind, OWNER, relayDeviceId, FAR_FUTURE)
+      } finally {
+        db.close()
+      }
+    }
+
+    it('refuses a client row without a device id and a host row with one', () => {
+      expect(() => insertRaw('resume', null, 'raw-resume-null')).toThrow(/CHECK/)
+      expect(() => insertRaw('invite', null, 'raw-invite-null')).toThrow(/CHECK/)
+      expect(() => insertRaw('host', DEVICE, 'raw-host-device')).toThrow(/CHECK/)
+    })
+
+    it('refuses a device id outside 1 to 128 characters', () => {
+      expect(() => insertRaw('resume', '', 'raw-resume-empty')).toThrow(/CHECK/)
+      expect(() => insertRaw('invite', 'x'.repeat(129), 'raw-invite-long')).toThrow(/CHECK/)
+    })
+
+    it('accepts a client row with a device id and a host row without one', () => {
+      insertRaw('resume', DEVICE, 'raw-resume-ok')
+      insertRaw('invite', 'x'.repeat(128), 'raw-invite-max')
+      insertRaw('host', null, 'raw-host-ok')
+      expect(store.admitResume({ presentedHash: 'raw-resume-ok', nowMs: 1 })?.relayDeviceId).toBe(
+        DEVICE
+      )
+      expect(store.hasLiveHostCredential('host-1', OWNER, 1)).toBe(true)
     })
   })
 
