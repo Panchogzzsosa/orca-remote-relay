@@ -32,7 +32,7 @@ function isCanonicalHttpsOrigin(value: string): boolean {
   }
 }
 
-function isCanonicalBase64Key(value: string): boolean {
+export function isCanonicalBase64Key(value: string): boolean {
   if (!/^[A-Za-z0-9+/]{43}=$/.test(value)) {
     return false
   }

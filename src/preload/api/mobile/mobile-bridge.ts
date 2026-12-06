@@ -52,6 +52,7 @@ export const mobileApi = {
     | {
         available: true
         pairingUrl: string
+        relayAccessLink?: string
         webClientUrl: string | null
         endpoint: string
         deviceId: string

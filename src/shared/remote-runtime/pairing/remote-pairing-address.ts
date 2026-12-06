@@ -1,6 +1,14 @@
+import * as z from 'zod'
 import { parsePairingCode } from './pairing'
-import type { PairingOffer } from './mobile-relay-pairing-offer'
+import {
+  isCanonicalBase64Key,
+  PAIRING_RELAY_OFFER_FIELDS,
+  RUNTIME_RELAY_OFFER_VERSION,
+  type PairingOffer
+} from './mobile-relay-pairing-offer'
+import { PAIRING_INPUT_MAX_CHARACTERS } from './mobile-pairing-protocol-limits'
 import { isTailnetIPv4Address } from '../../network/tailnet-address'
+import { lazyZodSchema } from '../../schema/lazy-zod-schema'
 
 export type RemotePairingEndpointKind = 'loopback' | 'tailscale' | 'lan' | 'public' | 'custom'
 
@@ -149,4 +157,105 @@ export function parseHostAccessLink(input: string): ParseHostAccessLinkResult {
       endpointKind: classifyRemotePairingHostname(endpoint.hostname)
     }
   }
+}
+
+/** A runtime host reached through Orca's relay: its relay origin, relay host id, invite and pinned key. */
+export type ParsedRelayAccessLink = {
+  kind: 'relay'
+  relay: { directorUrl: string; relayHostId: string; inviteToken: string }
+  publicKeyB64: string
+}
+
+export type ParseRelayAccessLinkResult =
+  | { ok: true; value: ParsedRelayAccessLink }
+  | { ok: false; path: PropertyKey[]; message: string }
+
+// Link parameter -> the offer field it carries, so refusals name the same paths as offer refusals.
+const RELAY_LINK_PARAM_PATHS: Record<string, PropertyKey[]> = {
+  relay: ['relay', 'directorUrl'],
+  host: ['relay', 'relayHostId'],
+  invite: ['relay', 'inviteToken'],
+  pin: ['publicKeyB64'],
+  scope: ['scope']
+}
+
+const RelayAccessLinkSchema = lazyZodSchema(() =>
+  z.object({
+    scope: z
+      .string()
+      .refine((value) => value === 'runtime', 'Relay access links grant runtime access only')
+      .optional(),
+    publicKeyB64: z
+      .string()
+      .refine(isCanonicalBase64Key, 'Relay access links require a canonical 32-byte public key'),
+    relay: z.object({
+      directorUrl: PAIRING_RELAY_OFFER_FIELDS.directorUrl,
+      relayHostId: PAIRING_RELAY_OFFER_FIELDS.relayHostId,
+      inviteToken: PAIRING_RELAY_OFFER_FIELDS.inviteToken
+    })
+  })
+)
+
+function relayLinkRefusal(path: PropertyKey[], message: string): ParseRelayAccessLinkResult {
+  return { ok: false, path, message }
+}
+
+/** The link carries a bearer invite: refusals name a field, never echo a value. */
+export function parseRelayAccessLink(input: string): ParseRelayAccessLinkResult {
+  if (input.length > PAIRING_INPUT_MAX_CHARACTERS) {
+    return relayLinkRefusal([], 'This relay access link is too long.')
+  }
+  let url: URL
+  try {
+    url = new URL(input.trim())
+  } catch {
+    return relayLinkRefusal([], 'Enter an Orca relay access link.')
+  }
+  if (
+    url.protocol !== 'orca:' ||
+    url.hostname !== 'pair' ||
+    (url.pathname !== '' && url.pathname !== '/') ||
+    url.hash !== '' ||
+    !url.searchParams.has('relay')
+  ) {
+    return relayLinkRefusal([], 'Enter an Orca relay access link.')
+  }
+  const fields: Record<string, string> = {}
+  for (const [name, value] of url.searchParams) {
+    const path = RELAY_LINK_PARAM_PATHS[name]
+    if (!path) {
+      return relayLinkRefusal([name], 'Relay access links take only relay, host, invite and pin.')
+    }
+    if (name in fields) {
+      return relayLinkRefusal(path, 'This relay access link repeats a parameter.')
+    }
+    fields[name] = value
+  }
+  const parsed = RelayAccessLinkSchema.safeParse({
+    scope: fields.scope,
+    publicKeyB64: fields.pin,
+    relay: { directorUrl: fields.relay, relayHostId: fields.host, inviteToken: fields.invite }
+  })
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]!
+    return relayLinkRefusal(issue.path, issue.message)
+  }
+  return {
+    ok: true,
+    value: { kind: 'relay', relay: parsed.data.relay, publicKeyB64: parsed.data.publicKeyB64 }
+  }
+}
+
+/** The Mac's relay access link for a v3 runtime offer; phone offers never get one. */
+export function relayAccessLinkFromOffer(offer: PairingOffer): string {
+  if (offer.v !== RUNTIME_RELAY_OFFER_VERSION || offer.scope !== 'runtime' || !offer.relay) {
+    throw new Error('A relay access link needs a version 3 runtime offer with a relay.')
+  }
+  const params = new URLSearchParams({
+    relay: offer.relay.directorUrl,
+    host: offer.relay.relayHostId,
+    invite: offer.relay.inviteToken,
+    pin: offer.publicKeyB64
+  })
+  return `orca://pair?${params.toString()}`
 }

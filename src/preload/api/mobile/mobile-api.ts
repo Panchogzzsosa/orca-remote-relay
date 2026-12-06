@@ -64,6 +64,8 @@ export type MobileApi = {
     | {
         available: true
         pairingUrl: string
+        /** Dev builds under the Relay test switch: the same pairing as a relay access link. */
+        relayAccessLink?: string
         webClientUrl: string | null
         endpoint: string
         deviceId: string

@@ -1,7 +1,11 @@
 import * as z from 'zod'
 import { unshippedTestSwitchOn } from '../../app-lifecycle/unshipped-test-switch'
 import { RemoteRuntimeClientError } from '../remote-runtime-client-error'
-import { PAIRING_RELAY_OFFER_FIELDS, type PairingRelay } from './mobile-relay-pairing-offer'
+import {
+  PAIRING_OFFER_VERSION,
+  PAIRING_RELAY_OFFER_FIELDS,
+  type PairingRelay
+} from './mobile-relay-pairing-offer'
 import { encodePairingOffer, parsePairingCode } from './pairing'
 import { lazyZodSchema } from '../../schema/lazy-zod-schema'
 
@@ -105,5 +109,10 @@ export function withTestRelayReach(pairingCode: string): string {
     return pairingCode
   }
   const { relay, ...direct } = offer
-  return encodePairingOffer({ ...direct, endpoint: runtimeRelayEndpoint(relay) })
+  // Version 3 requires a relay; the reach now rides in the endpoint instead.
+  return encodePairingOffer({
+    ...direct,
+    v: PAIRING_OFFER_VERSION,
+    endpoint: runtimeRelayEndpoint(relay)
+  })
 }

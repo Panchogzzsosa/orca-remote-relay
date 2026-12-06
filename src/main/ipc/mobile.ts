@@ -153,6 +153,9 @@ export function registerMobileHandlers(
       return {
         available: true as const,
         pairingUrl: offer.pairingUrl,
+        ...('relayAccessLink' in offer && offer.relayAccessLink
+          ? { relayAccessLink: offer.relayAccessLink }
+          : {}),
         webClientUrl: offer.webClientUrl,
         endpoint: offer.endpoint,
         deviceId: offer.deviceId,

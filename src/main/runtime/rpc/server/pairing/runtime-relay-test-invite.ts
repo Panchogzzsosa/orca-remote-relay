@@ -2,6 +2,11 @@ import {
   encodePairingOffer,
   parsePairingCode
 } from '../../../../../shared/remote-runtime/pairing/pairing'
+import {
+  RUNTIME_RELAY_OFFER_VERSION,
+  type PairingOffer
+} from '../../../../../shared/remote-runtime/pairing/mobile-relay-pairing-offer'
+import { relayAccessLinkFromOffer } from '../../../../../shared/remote-runtime/pairing/remote-pairing-address'
 import { runtimeRelayPairingTestSwitchOn } from '../../../../../shared/remote-runtime/pairing/runtime-relay-endpoint'
 import type { RelayDeviceBinding } from '../../../mobile-cloud-relay/pairing/relay-revoke-outbox'
 import {
@@ -12,7 +17,8 @@ import {
 
 /**
  * Test-only, dev builds (runtime-relay-endpoint.ts): adds a Relay invite to a paired-desktop offer,
- * as a phone offer carries one, and binds the device to it. Off, the offer is returned as is.
+ * as a phone offer carries one, binds the device to it, and adds the matching relay access link.
+ * Off, the offer is returned as is.
  */
 export async function withTestRelayInvite<T extends { pairingUrl: string; deviceId: string }>(
   offer: T,
@@ -21,13 +27,13 @@ export async function withTestRelayInvite<T extends { pairingUrl: string; device
     bind: (deviceId: string, binding: RelayDeviceBinding) => Promise<boolean>
     retain: (deviceId: string, binding: RelayDeviceBinding) => void
   }
-): Promise<T | PairingOfferUnavailable> {
+): Promise<(T & { relayAccessLink?: string }) | PairingOfferUnavailable> {
   if (!runtimeRelayPairingTestSwitchOn()) {
     return offer
   }
   const provider = await host.provider()
   const direct = parsePairingCode(offer.pairingUrl)
-  if (!provider || !direct) {
+  if (!provider || direct?.scope !== 'runtime') {
     return pairingUnavailable('relay_mint_failed', 'Orca Relay is not available on this host.')
   }
   let minted: Awaited<ReturnType<MobileRelayPairingProvider['createPairingRelay']>>
@@ -41,7 +47,16 @@ export async function withTestRelayInvite<T extends { pairingUrl: string; device
     host.retain(offer.deviceId, binding)
     return pairingUnavailable('relay_mint_failed', 'Could not store the Relay binding.')
   }
-  // Relay offers refuse the runtime scope until desktops pair over Relay; scopeless pairs one.
-  const { scope: _scope, ...rest } = direct
-  return { ...offer, pairingUrl: encodePairingOffer({ ...rest, relay }) }
+  // Version 3 is the only offer that carries Relay at runtime scope; a scopeless one reads as mobile.
+  const runtimeOffer: PairingOffer = {
+    ...direct,
+    v: RUNTIME_RELAY_OFFER_VERSION,
+    scope: 'runtime',
+    relay
+  }
+  return {
+    ...offer,
+    pairingUrl: encodePairingOffer(runtimeOffer),
+    relayAccessLink: relayAccessLinkFromOffer(runtimeOffer)
+  }
 }

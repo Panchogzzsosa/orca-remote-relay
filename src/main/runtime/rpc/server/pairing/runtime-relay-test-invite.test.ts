@@ -1,10 +1,22 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import {
   encodePairingOffer,
   parsePairingCode
 } from '../../../../../shared/remote-runtime/pairing/pairing'
+import { relayAccessLinkFromOffer } from '../../../../../shared/remote-runtime/pairing/remote-pairing-address'
 import type { MobileRelayPairingProvider } from '../runtime-rpc-pairing-types'
 import { withTestRelayInvite } from './runtime-relay-test-invite'
+import { pairedRuntimeConnectionFromOffer } from '../../../../../shared/remote-runtime/pairing/paired-runtime-connection'
+import { sendRemoteRuntimeRequestOnSocket } from '../../../../../shared/remote-runtime/requests/remote-runtime-request-socket'
+import type { RuntimeStatus } from '../../../../../shared/remote-runtime/session-graph/runtime-session-contracts'
+import { STATUS_METHODS } from '../../methods/host-management/status'
+import { PAIRING_METHODS } from '../../methods/pairing/pairing'
+import { OrcaRuntimeService } from '../../../orca-runtime'
+import { OrcaRuntimeRpcServer } from '../runtime-rpc'
+import { requestRuntimePairingOffer } from './pairing-offer-requests'
 
 // Offers carry invites that expire within 10 minutes of now: pin now.
 const NOW = 1_800_000_000_000
@@ -63,8 +75,14 @@ it('adds a bound Relay invite, and says so when minting or binding it fails', as
     offer,
     host(() => Promise.resolve({ relay, binding }))
   )
-  expect('pairingUrl' in added && parsePairingCode(added.pairingUrl)?.relay?.relayHostId).toBe(
-    relay.relayHostId
+  const minted = 'pairingUrl' in added ? parsePairingCode(added.pairingUrl) : null
+  expect(minted).toMatchObject({
+    v: 3,
+    scope: 'runtime',
+    relay: { relayHostId: relay.relayHostId }
+  })
+  expect('relayAccessLink' in added && added.relayAccessLink).toBe(
+    relayAccessLinkFromOffer(minted!)
   )
 
   const failedMint = await withTestRelayInvite(
@@ -80,4 +98,55 @@ it('adds a bound Relay invite, and says so when minting or binding it fails', as
   })
   // A binding Relay already holds but the host could not store is kept for cleanup.
   expect(unbound.retain).toHaveBeenCalledWith('device-1', binding)
+})
+
+it('keeps a desktop paired from a v3 Relay offer at runtime scope once it signs in', async () => {
+  vi.stubEnv('ORCA_TEST_RUNTIME_RELAY_PAIRING', '1')
+  const userDataPath = mkdtempSync(join(tmpdir(), 'orca-relay-offer-scope-'))
+  const server = new OrcaRuntimeRpcServer({
+    runtime: new OrcaRuntimeService(),
+    userDataPath,
+    enableWebSocket: true,
+    wsPort: 0,
+    methods: [...STATUS_METHODS, ...PAIRING_METHODS]
+  })
+  await server.start()
+  try {
+    server.setMobileRelayPairingProvider({
+      createPairingRelay: (relayDeviceId) =>
+        Promise.resolve({
+          relay: { ...relay, inviteExpiresAt: Date.now() + 5 * 60_000 },
+          binding: { ...binding, relayDeviceId }
+        }),
+      onDeviceRevokeQueued: () => {},
+      getEndpoints: () => Promise.reject(new Error('unused')),
+      provisionRelay: () => Promise.reject(new Error('unused'))
+    })
+    // The path mobile:getRuntimePairingUrl takes.
+    const direct = await requestRuntimePairingOffer(server, {
+      address: '127.0.0.1',
+      reach: 'this-computer'
+    })
+    const minted = direct.available ? await server.withTestRelayInvite(direct) : direct
+    if (!minted.available) {
+      throw new Error('pairing offer unavailable')
+    }
+    const offered = parsePairingCode(minted.pairingUrl)!
+    expect(offered).toMatchObject({ v: 3, scope: 'runtime' })
+
+    const status = await sendRemoteRuntimeRequestOnSocket<RuntimeStatus>(
+      pairedRuntimeConnectionFromOffer(offered),
+      'status.get',
+      undefined,
+      5_000
+    )
+    expect(status.ok && status.result.deviceScope).toBe('runtime')
+    const signedIn = server.getDeviceRegistry()!.validateToken(offered.deviceToken)
+    expect(signedIn).toMatchObject({ deviceId: minted.deviceId, scope: 'runtime' })
+    expect(signedIn?.relayBinding?.relayHostId).toBe(relay.relayHostId)
+    expect(server.isRelayClientDevice(minted.deviceId)).toBe(true)
+  } finally {
+    await server.stop().catch(() => {})
+    rmSync(userDataPath, { recursive: true, force: true })
+  }
 })
