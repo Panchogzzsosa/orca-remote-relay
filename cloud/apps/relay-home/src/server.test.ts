@@ -5,10 +5,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { RELAY_ADMISSION_BUDGETS } from '@orca-cloud/relay-contract/admission-budgets'
-import { RELAY_CLOSE_CODE } from '@orca-cloud/relay-contract/close-codes'
 import {
+  RELAY_CLOSE_CODE,
+  RELAY_PHONE_CLOSE_REASON
+} from '@orca-cloud/relay-contract/close-codes'
+import {
+  ConnectionOpenSchema,
   HostChallengeSchema,
   HostHelloAckSchema,
+  RELAY_HOST_DATA_ATTACHED_HEADER,
+  RELAY_HOST_DATA_GENERATION_HEADER,
+  RELAY_HOST_DATA_TICKET_HEADER,
+  RELAY_PHONE_E2EE_HELLO_HEADER,
+  type ConnectionOpen,
   type HostChallenge
 } from '@orca-cloud/relay-contract/control-messages'
 import { RelayHelloSchema } from '@orca-cloud/relay-contract/credential-messages'
@@ -53,14 +62,26 @@ function newHostKeys(): HostKeys {
 // Records every frame and the close so tests can await them in order.
 class Peer {
   readonly frames: Record<string, unknown>[] = []
+  // Every message as received, JSON or not (a host data leg records these).
+  readonly raw: string[] = []
   closed: { code: number; reason: string } | null = null
   upgradeStatus: number | null = null
+  upgradeHeaders: Record<string, string | string[] | undefined> | null = null
   private waiters: (() => void)[] = []
 
   constructor(readonly socket: WebSocket) {
     socket.on('message', (raw) => {
-      this.frames.push(JSON.parse(raw.toString()) as Record<string, unknown>)
+      const text = raw.toString()
+      this.raw.push(text)
+      try {
+        this.frames.push(JSON.parse(text) as Record<string, unknown>)
+      } catch {
+        // Not JSON: kept in raw only.
+      }
       this.wake()
+    })
+    socket.on('upgrade', (response) => {
+      this.upgradeHeaders = response.headers
     })
     socket.on('close', (code, reason) => {
       this.closed = { code, reason: reason.toString() }
@@ -159,6 +180,9 @@ describe('home relay server', () => {
   let server: HomeRelayServer
   let logs: string[]
   let peers: Peer[]
+  // Fake attach clock: tests fire deadlines by hand and move now() past them.
+  let clockOffsetMs: number
+  let attachTimers: { fire: () => void; ms: number; cancelled: boolean }[]
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'relay-home-server-'))
@@ -166,6 +190,8 @@ describe('home relay server', () => {
     sessions = new HostSessionRegistry()
     logs = []
     peers = []
+    clockOffsetMs = 0
+    attachTimers = []
     const config: HomeRelayConfig = {
       port: 0,
       publicOrigin: ORIGIN,
@@ -182,7 +208,15 @@ describe('home relay server', () => {
         if (token !== GOOD_TOKEN) throw new OrcaIdentityError()
         return IDENTITY
       },
-      log: (line) => logs.push(line)
+      log: (line) => logs.push(line),
+      now: () => Date.now() + clockOffsetMs,
+      setAttachTimer: (fire, ms) => {
+        const timer = { fire, ms, cancelled: false }
+        attachTimers.push(timer)
+        return () => {
+          timer.cancelled = true
+        }
+      }
     })
     await server.listen()
   })
@@ -294,12 +328,13 @@ describe('home relay server', () => {
   async function dialClient(
     relayHostId: string,
     bearer: string,
-    via: 'header' | 'frame' = 'header'
+    via: 'header' | 'frame' = 'header',
+    extraHeaders: Record<string, string> = {}
   ): Promise<Peer> {
     const client =
       via === 'header'
-        ? open(`/v1/connect/${relayHostId}`, { authorization: `Bearer ${bearer}` })
-        : open(`/v1/connect/${relayHostId}`)
+        ? open(`/v1/connect/${relayHostId}`, { authorization: `Bearer ${bearer}`, ...extraHeaders })
+        : open(`/v1/connect/${relayHostId}`, extraHeaders)
     // A refused client may be closed before the test sees it open.
     await client.until(
       () => client.socket.readyState === WebSocket.OPEN || client.closed !== null,
@@ -311,6 +346,52 @@ describe('home relay server', () => {
       )
     }
     return client
+  }
+
+  function connOpens(host: Peer): Record<string, unknown>[] {
+    return host.frames.filter((frame) => frame.type === 'conn-open')
+  }
+
+  // The nth conn-open the host control socket received, parsed by the strict schema.
+  async function connOpen(host: Peer, nth = 0): Promise<ConnectionOpen> {
+    await host.until(() => connOpens(host).length > nth || host.closed !== null, 'conn-open')
+    const frame = connOpens(host)[nth]
+    if (!frame) throw new Error('host closed before conn-open')
+    return ConnectionOpenSchema.parse(strip(frame, 'conn-open'))
+  }
+
+  // Dials /v1/host/data/:connId as the desktop does (relay-data-socket-opener.ts):
+  // ticket and generation in upgrade headers.
+  async function dialDataLeg(
+    connId: string,
+    headers: Record<string, string>
+  ): Promise<Peer> {
+    const leg = open(`/v1/host/data/${encodeURIComponent(connId)}`, headers)
+    await leg.until(
+      () => leg.socket.readyState === WebSocket.OPEN || leg.closed !== null,
+      'data leg open or refused'
+    )
+    return leg
+  }
+
+  function dataLegHeaders(ticket: string, generation: number): Record<string, string> {
+    return {
+      [RELAY_HOST_DATA_TICKET_HEADER]: ticket,
+      [RELAY_HOST_DATA_GENERATION_HEADER]: String(generation)
+    }
+  }
+
+  // Reads the host's next conn-open and attaches its data leg with the right ticket.
+  async function attachFor(host: Peer, relayHostId: string, nth = 0): Promise<Peer> {
+    const opened = await connOpen(host, nth)
+    const generation = sessions.get(relayHostId)!.generation
+    const leg = await dialDataLeg(opened.connId, dataLegHeaders(opened.connTicket, generation))
+    expect(leg.upgradeStatus).toBeNull()
+    return leg
+  }
+
+  async function settle(ms = 50): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, ms))
   }
 
   it('answers GET /healthz with 200', async () => {
@@ -531,12 +612,33 @@ describe('home relay server', () => {
   })
 
   describe('client admission', () => {
+    const hostPeers = new Map<string, Peer>()
+    let connOpensRead: Map<string, number>
+
+    beforeEach(() => {
+      hostPeers.clear()
+      connOpensRead = new Map()
+    })
+
     async function liveHost(): Promise<HostKeys> {
       const keys = newHostKeys()
       provisionHost(keys)
       const host = await connectHost(keys)
       await host.frame(1)
+      hostPeers.set(keys.relayHostId, host)
       return keys
+    }
+
+    // C3: the ok relay-hello comes only once the host data leg attaches. Attaches the
+    // next unread conn-open of this host, then returns the client's first frame.
+    async function attachAndHello(
+      client: Peer,
+      relayHostId: string
+    ): Promise<Record<string, unknown>> {
+      const nth = connOpensRead.get(relayHostId) ?? 0
+      connOpensRead.set(relayHostId, nth + 1)
+      await attachFor(hostPeers.get(relayHostId)!, relayHostId, nth)
+      return client.frame(0)
     }
 
     function provisionClient(
@@ -560,7 +662,8 @@ describe('home relay server', () => {
       const keys = await liveHost()
       const invite = provisionClient(keys.relayHostId, 'invite')
       const first = await dialClient(keys.relayHostId, invite)
-      expect(RelayHelloSchema.parse(strip(await first.frame(0), 'relay-hello'))).toEqual({
+      const firstHello = await attachAndHello(first, keys.relayHostId)
+      expect(RelayHelloSchema.parse(strip(firstHello, 'relay-hello'))).toEqual({
         ok: true,
         credentialKind: 'invite',
         leaseExpiresAt: expect.any(Number)
@@ -580,7 +683,9 @@ describe('home relay server', () => {
       const expiresAtMs = Date.now() + DAY_MS
       const resume = provisionClient(keys.relayHostId, 'resume', expiresAtMs)
       const client = await dialClient(keys.relayHostId, resume)
-      const hello = RelayHelloSchema.parse(strip(await client.frame(0), 'relay-hello'))
+      const hello = RelayHelloSchema.parse(
+        strip(await attachAndHello(client, keys.relayHostId), 'relay-hello')
+      )
       expect(hello).toEqual({
         ok: true,
         credentialKind: 'resume',
@@ -597,7 +702,7 @@ describe('home relay server', () => {
       const keys = await liveHost()
       const resume = provisionClient(keys.relayHostId, 'resume')
       const client = await dialClient(keys.relayHostId, resume, 'frame')
-      expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
+      expect(strip(await attachAndHello(client, keys.relayHostId), 'relay-hello').ok).toBe(true)
     })
 
     it('refuses a forged resume bearer and gives it no session', async () => {
@@ -697,8 +802,9 @@ describe('home relay server', () => {
       expect(inviteConsumed(invite)).toBe(false)
       const host = await connectHost(keys)
       await host.frame(1)
+      hostPeers.set(keys.relayHostId, host)
       const later = await dialClient(keys.relayHostId, invite)
-      expect(strip(await later.frame(0), 'relay-hello')).toMatchObject({
+      expect(strip(await attachAndHello(later, keys.relayHostId), 'relay-hello')).toMatchObject({
         ok: true,
         credentialKind: 'invite'
       })
@@ -713,7 +819,235 @@ describe('home relay server', () => {
       expect((await misdialed.close()).code).toBe(RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL)
       expect(sessions.clientCount(wrong.relayHostId)).toBe(0)
       const client = await dialClient(right.relayHostId, invite)
-      expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
+      expect(strip(await attachAndHello(client, right.relayHostId), 'relay-hello').ok).toBe(true)
+    })
+
+    describe('host data leg', () => {
+      async function admitted(
+        options: {
+          via?: 'header' | 'frame'
+          kind?: 'invite' | 'resume'
+          headers?: Record<string, string>
+        } = {}
+      ) {
+        const keys = await liveHost()
+        const host = hostPeers.get(keys.relayHostId)!
+        const bearer = provisionClient(keys.relayHostId, options.kind ?? 'resume')
+        const client = await dialClient(
+          keys.relayHostId,
+          bearer,
+          options.via ?? 'header',
+          options.headers
+        )
+        const opened = await connOpen(host)
+        const generation = sessions.get(keys.relayHostId)!.generation
+        return { keys, host, client, opened, generation }
+      }
+
+      it('sends conn-open with every field on the control socket; the ticket works once', async () => {
+        const { client, opened, generation } = await admitted({
+          kind: 'invite',
+          // The client's early e2ee hello is not forwarded in 5b.
+          headers: {
+            [RELAY_PHONE_E2EE_HELLO_HEADER]: Buffer.from('{"type":"e2ee_hello"}').toString(
+              'base64url'
+            )
+          }
+        })
+        expect(opened).toEqual({
+          connId: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/),
+          connTicket: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+          kind: 'invite',
+          relayDeviceId: 'relay-device-1',
+          attachDeadlineMs: RELAY_PROTOCOL_LIMITS.hostAttachDeadlineMs
+        })
+        expect(Object.hasOwn(opened, 'e2eeHello')).toBe(false)
+        expect(RELAY_PROTOCOL_LIMITS.hostAttachDeadlineMs).toBe(10_000)
+        expect(attachTimers.at(-1)?.ms).toBe(RELAY_PROTOCOL_LIMITS.hostAttachDeadlineMs)
+        const leg = await dialDataLeg(opened.connId, dataLegHeaders(opened.connTicket, generation))
+        expect(leg.upgradeStatus).toBeNull()
+        expect(leg.upgradeHeaders?.[RELAY_HOST_DATA_ATTACHED_HEADER]).toBe('1')
+        expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
+        const replay = await dialDataLeg(
+          opened.connId,
+          dataLegHeaders(opened.connTicket, generation)
+        )
+        expect(replay.upgradeStatus).toBe(401)
+        expect(attachTimers.at(-1)?.cancelled).toBe(true)
+      })
+
+      it('issues a fresh connId and ticket per admission', async () => {
+        const { keys, host, opened } = await admitted()
+        const second = await dialClient(
+          keys.relayHostId,
+          provisionClient(keys.relayHostId, 'resume')
+        )
+        const reopened = await connOpen(host, 1)
+        expect(second.closed).toBeNull()
+        expect(reopened.connId).not.toBe(opened.connId)
+        expect(reopened.connTicket).not.toBe(opened.connTicket)
+      })
+
+      it('refuses a wrong ticket, connId or generation, or missing headers, with 401', async () => {
+        const { client, opened, generation } = await admitted()
+        for (const [connId, headers] of [
+          [opened.connId, dataLegHeaders(newBearer(), generation)],
+          [randomBytes(16).toString('base64url'), dataLegHeaders(opened.connTicket, generation)],
+          [opened.connId, dataLegHeaders(opened.connTicket, generation + 1)],
+          [opened.connId, dataLegHeaders(opened.connTicket, generation - 1)],
+          [opened.connId, { [RELAY_HOST_DATA_TICKET_HEADER]: opened.connTicket }],
+          [
+            opened.connId,
+            { ...dataLegHeaders(opened.connTicket, 0), [RELAY_HOST_DATA_GENERATION_HEADER]: '1e0' }
+          ],
+          [opened.connId, {}],
+          ['not/a-conn-id', dataLegHeaders(opened.connTicket, generation)]
+        ] as const) {
+          const leg = await dialDataLeg(connId, headers)
+          expect(leg.upgradeStatus).toBe(401)
+        }
+        expect(client.frames).toEqual([])
+        // The refusals were for the stated reasons: the right ticket still attaches.
+        const leg = await dialDataLeg(opened.connId, dataLegHeaders(opened.connTicket, generation))
+        expect(leg.upgradeStatus).toBeNull()
+        expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
+      })
+
+      it('refuses a data leg once the attach deadline has passed', async () => {
+        const { client, opened, generation } = await admitted()
+        clockOffsetMs = RELAY_PROTOCOL_LIMITS.hostAttachDeadlineMs
+        const leg = await dialDataLeg(opened.connId, dataLegHeaders(opened.connTicket, generation))
+        expect(leg.upgradeStatus).toBe(401)
+        expect(client.frames).toEqual([])
+      })
+
+      it('sends no relay-hello before the data leg attaches, and the ok hello after (C3)', async () => {
+        const { keys, host, client } = await admitted()
+        await settle(100)
+        expect(client.frames).toEqual([])
+        expect(client.closed).toBeNull()
+        await attachFor(host, keys.relayHostId)
+        expect(strip(await client.frame(0), 'relay-hello')).toMatchObject({
+          ok: true,
+          credentialKind: 'resume'
+        })
+      })
+
+      it('closes a client whose data leg never attaches: ok:false 4404, then close attach-timeout', async () => {
+        const { client, opened, generation } = await admitted()
+        const timer = attachTimers.at(-1)!
+        expect(timer.ms).toBe(RELAY_PROTOCOL_LIMITS.hostAttachDeadlineMs)
+        clockOffsetMs = RELAY_PROTOCOL_LIMITS.hostAttachDeadlineMs
+        timer.fire()
+        expect(strip(await client.frame(0), 'relay-hello')).toEqual({
+          ok: false,
+          code: RELAY_CLOSE_CODE.HOST_OFFLINE
+        })
+        expect(await client.close()).toEqual({
+          code: RELAY_CLOSE_CODE.HOST_OFFLINE,
+          reason: RELAY_PHONE_CLOSE_REASON.HOST_ATTACH_TIMEOUT
+        })
+        expect(client.frames).toHaveLength(1)
+        // The ticket is dead from then on, whatever the clock says.
+        clockOffsetMs = 0
+        const leg = await dialDataLeg(opened.connId, dataLegHeaders(opened.connTicket, generation))
+        expect(leg.upgradeStatus).toBe(401)
+      })
+
+      it('drops a first relay-auth frame; its bearer never reaches the host data leg', async () => {
+        const { keys, host, client } = await admitted()
+        client.socket.send(
+          JSON.stringify({ type: 'relay-auth', v: 1, mode: 'connect', credential: 'BEARER-MARKER' })
+        )
+        await settle()
+        expect(client.closed).toBeNull()
+        const leg = await attachFor(host, keys.relayHostId)
+        expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
+        await settle()
+        expect(leg.raw).toEqual([])
+        expect(host.raw.join('\n')).not.toContain('BEARER-MARKER')
+        expect(logs.join('\n')).not.toContain('BEARER-MARKER')
+        expect(client.closed).toBeNull()
+      })
+
+      it('closes the client on any other frame before attach, and kills its ticket', async () => {
+        const relayAuth = JSON.stringify({
+          type: 'relay-auth',
+          v: 1,
+          mode: 'connect',
+          credential: 'x'
+        })
+        const cases: { via: 'header' | 'frame'; frames: (string | Buffer)[] }[] = [
+          { via: 'header', frames: ['{"type":"e2ee_hello"}'] },
+          { via: 'header', frames: [relayAuth, relayAuth] },
+          { via: 'header', frames: [Buffer.from(relayAuth)] },
+          // With frame auth the auth frame was the first frame; nothing more may come.
+          { via: 'frame', frames: [relayAuth] }
+        ]
+        for (const { via, frames } of cases) {
+          const { client, opened, generation } = await admitted({ via })
+          for (const frame of frames) client.socket.send(frame)
+          expect((await client.close()).code).toBe(1008)
+          expect(client.frames).toEqual([])
+          const leg = await dialDataLeg(
+            opened.connId,
+            dataLegHeaders(opened.connTicket, generation)
+          )
+          expect(leg.upgradeStatus).toBe(401)
+        }
+      })
+
+      it('a host replacement or rebind closes pending clients and kills their tickets (R5b-2)', async () => {
+        const replaced = await admitted()
+        const successor = await connectHost(replaced.keys)
+        await successor.frame(1)
+        expect((await replaced.client.close()).code).toBe(RELAY_CLOSE_CODE.PEER_DROPPED)
+        const generations = [
+          replaced.generation,
+          sessions.get(replaced.keys.relayHostId)!.generation
+        ]
+        for (const generation of generations) {
+          const leg = await dialDataLeg(
+            replaced.opened.connId,
+            dataLegHeaders(replaced.opened.connTicket, generation)
+          )
+          expect(leg.upgradeStatus).toBe(401)
+        }
+
+        // A rebind keeps the generation, so the control socket identity must refuse it.
+        const rebound = await admitted()
+        const ack = HostHelloAckSchema.parse(strip(rebound.host.frames[1]!, 'host-hello-ack'))
+        const resuming = await helloHost(rebound.keys, {
+          controlResumeSecret: ack.controlResumeSecret,
+          previousGeneration: ack.generation
+        })
+        answerHost(resuming.host, resuming.challenge, rebound.keys)
+        await resuming.host.frame(1)
+        expect(sessions.get(rebound.keys.relayHostId)!.generation).toBe(rebound.generation)
+        expect((await rebound.client.close()).code).toBe(RELAY_CLOSE_CODE.PEER_DROPPED)
+        const leg = await dialDataLeg(
+          rebound.opened.connId,
+          dataLegHeaders(rebound.opened.connTicket, rebound.generation)
+        )
+        expect(leg.upgradeStatus).toBe(401)
+      })
+
+      it('refuses a data leg for a client that already left', async () => {
+        const { client, opened, generation } = await admitted()
+        client.socket.close()
+        await client.close()
+        await settle()
+        const leg = await dialDataLeg(opened.connId, dataLegHeaders(opened.connTicket, generation))
+        expect(leg.upgradeStatus).toBe(401)
+      })
+
+      it('closes the client when its attached data leg closes', async () => {
+        const { keys, host, client } = await admitted()
+        const leg = await attachFor(host, keys.relayHostId)
+        await client.frame(0)
+        leg.socket.close()
+        expect((await client.close()).code).toBe(RELAY_CLOSE_CODE.PEER_DROPPED)
+      })
     })
 
     it('returns host-offline to a client that dials a host with no session', async () => {
@@ -755,13 +1089,28 @@ describe('home relay server', () => {
       ownerSub: IDENTITY.userId
     })
     const client = await dialClient(keys.relayHostId, bearer)
+    const opened = await connOpen(host)
+    const leg = await dialDataLeg(
+      opened.connId,
+      dataLegHeaders(opened.connTicket, sessions.get(keys.relayHostId)!.generation)
+    )
     await client.frame(0)
+    // A refused data leg logs too; none of it may carry the ticket or the connId.
+    await dialDataLeg(opened.connId, dataLegHeaders(opened.connTicket, 1))
+    expect(leg.upgradeStatus).toBeNull()
     const forged = open('/v1/host/control', { authorization: 'Bearer forged-token-text' })
     await forged.close()
     const text = logs.join('\n')
     expect(logs.length).toBeGreaterThan(0)
     expect(text).toContain(keys.relayHostId)
-    for (const secret of [GOOD_TOKEN, 'forged-token-text', bearer, hashBearer(bearer)]) {
+    for (const secret of [
+      GOOD_TOKEN,
+      'forged-token-text',
+      bearer,
+      hashBearer(bearer),
+      opened.connTicket,
+      opened.connId
+    ]) {
       expect(text).not.toContain(secret)
     }
     for (const claim of Object.values(IDENTITY)) {

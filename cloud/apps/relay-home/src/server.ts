@@ -3,16 +3,25 @@ import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { createAdaptorServer } from '@hono/node-server'
 import { RELAY_ADMISSION_BUDGETS } from '@orca-cloud/relay-contract/admission-budgets'
-import { decodeRelayPhoneAuthHeader } from '@orca-cloud/relay-contract/control-messages'
+import { RELAY_CLOSE_CODE } from '@orca-cloud/relay-contract/close-codes'
+import {
+  decodeRelayPhoneAuthHeader,
+  HostDataAuthSchema,
+  RELAY_HOST_DATA_ATTACHED_HEADER,
+  RELAY_HOST_DATA_GENERATION_HEADER,
+  RELAY_HOST_DATA_TICKET_HEADER
+} from '@orca-cloud/relay-contract/control-messages'
 import { RELAY_PROTOCOL_LIMITS } from '@orca-cloud/relay-contract/protocol-limits'
 import { RelayHostIdSchema } from '@orca-cloud/relay-contract'
 import { Hono } from 'hono'
 import { WebSocketServer } from 'ws'
 import { runClientConnect } from './client-connect.js'
+import { closeControlSocket } from './control-frame.js'
 import type { HomeRelayConfig } from './config.js'
 import type { HomeRelayCredentialStore } from './credential-store.js'
 import { createDirectorRoutes } from './director.js'
 import { runHostControl } from './host-control.js'
+import { HostDataLegRegistry, type SetAttachTimer } from './host-data-leg.js'
 import { createIpLimiter } from './ingress-limits.js'
 import { HostSessionRegistry } from './host-session.js'
 import type { OrcaIdentity } from './orca-identity.js'
@@ -22,6 +31,9 @@ import { createProvisioningRoutes } from './provisioning.js'
 const HOST_CONTROL_MAX_PAYLOAD = 64 * 1024
 const HOST_CONTROL_PATH = '/v1/host/control'
 const CLIENT_CONNECT_PREFIX = '/v1/connect/'
+const HOST_DATA_PREFIX = '/v1/host/data/'
+// connIds this relay issues are 22 base64url characters; anything else cannot match.
+const CONN_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 const HOST_BEARER_RE = /^Bearer ([^\s]+)$/
 
 export type HomeRelayServer = {
@@ -38,6 +50,8 @@ export function createHomeRelayServer(args: {
   log: (line: string) => void
   sessions?: HostSessionRegistry
   now?: () => number
+  // Test seam for the host attach deadline.
+  setAttachTimer?: SetAttachTimer
 }): HomeRelayServer {
   const now = args.now ?? Date.now
   // Unauthenticated upgrade attempts per IP, checked before any identity work.
@@ -45,6 +59,7 @@ export function createHomeRelayServer(args: {
     maxPerMinute: RELAY_ADMISSION_BUDGETS.maxPreAuthAttemptsPerSourcePerMinute
   })
   const sessions = args.sessions ?? new HostSessionRegistry()
+  const dataLegs = new HostDataLegRegistry(args.setAttachTimer)
   const app = new Hono()
   app.get('/healthz', (context) => context.text('ok'))
   app.route('/', createDirectorRoutes({ publicOrigin: args.config.publicOrigin, now }))
@@ -64,10 +79,21 @@ export function createHomeRelayServer(args: {
     noServer: true,
     maxPayload: RELAY_PROTOCOL_LIMITS.maxFrameBytes
   })
+  const hostData = new WebSocketServer({
+    noServer: true,
+    maxPayload: RELAY_PROTOCOL_LIMITS.maxFrameBytes
+  })
+  // A data leg is upgraded only after its ticket was claimed, so every 101 here is an
+  // attach. The header tells the desktop not to send a host-data-auth frame
+  // (relay-data-socket-opener.ts onUpgrade/onOpen).
+  hostData.on('headers', (headers) => {
+    headers.push(`${RELAY_HOST_DATA_ATTACHED_HEADER}: 1`)
+  })
   const deps = {
     publicOrigin: args.config.publicOrigin,
     store: args.store,
     sessions,
+    dataLegs,
     now,
     log: args.log
   }
@@ -87,6 +113,10 @@ export function createHomeRelayServer(args: {
     }
     if (url.pathname === HOST_CONTROL_PATH) {
       upgradeHost(request, socket, head)
+      return
+    }
+    if (url.pathname.startsWith(HOST_DATA_PREFIX)) {
+      upgradeHostData(request, socket, head, url.pathname.slice(HOST_DATA_PREFIX.length))
       return
     }
     if (url.pathname.startsWith(CLIENT_CONNECT_PREFIX)) {
@@ -133,6 +163,65 @@ export function createHomeRelayServer(args: {
     )
   }
 
+  // The host data leg: authenticated by the conn-open ticket and the control generation
+  // in upgrade headers, checked before the upgrade. Every refusal is the same bare 401.
+  function upgradeHostData(
+    request: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    connId: string
+  ): void {
+    const refuse = (): void => {
+      args.log('relay-home: host-data-refused relayHostId=- kind=host-data')
+      rejectUpgrade(socket, 401, 'Unauthorized')
+    }
+    const ticket = firstHeader(request.headers[RELAY_HOST_DATA_TICKET_HEADER])
+    const generation = firstHeader(request.headers[RELAY_HOST_DATA_GENERATION_HEADER])
+    // Same header parse as production (relay-server.ts:886-894).
+    const auth = HostDataAuthSchema.safeParse({
+      v: 1,
+      connTicket: ticket,
+      generation: generation !== undefined && /^\d+$/.test(generation) ? Number(generation) : NaN
+    })
+    if (!CONN_ID_RE.test(connId) || !auth.success) {
+      refuse()
+      return
+    }
+    const claimed = dataLegs.claim({
+      connId,
+      connTicket: auth.data.connTicket,
+      generation: auth.data.generation,
+      nowMs: now(),
+      isCurrentControl: (relayHostId, hostSocket, owningGeneration) => {
+        const session = sessions.get(relayHostId)
+        return (
+          session !== undefined &&
+          session.socket === hostSocket &&
+          session.generation === owningGeneration &&
+          sessions.isLive(relayHostId)
+        )
+      }
+    })
+    if (!claimed) {
+      refuse()
+      return
+    }
+    // The ticket is spent. If the upgrade never completes, the waiting client is closed
+    // rather than left to hang.
+    const abandon = (): void => {
+      closeControlSocket(claimed.client, RELAY_CLOSE_CODE.PEER_DROPPED, 'host data failed')
+    }
+    socket.once('close', abandon)
+    hostData.handleUpgrade(request, socket, head, (dataLeg) => {
+      socket.off('close', abandon)
+      if (claimed.client.readyState !== claimed.client.OPEN) {
+        closeControlSocket(dataLeg, RELAY_CLOSE_CODE.PEER_DROPPED, 'client left')
+        return
+      }
+      claimed.onAttach(dataLeg)
+    })
+  }
+
   return {
     listen() {
       return new Promise((resolve, reject) => {
@@ -145,11 +234,13 @@ export function createHomeRelayServer(args: {
     },
     async close() {
       sessions.closeAll()
-      for (const socket of [...hosts.clients, ...clients.clients]) {
+      dataLegs.closeAll()
+      for (const socket of [...hosts.clients, ...clients.clients, ...hostData.clients]) {
         socket.terminate()
       }
       hosts.close()
       clients.close()
+      hostData.close()
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()))
         server.closeAllConnections()

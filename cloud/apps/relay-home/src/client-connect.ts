@@ -1,12 +1,17 @@
 import { createHash } from 'node:crypto'
 import { ASSIGNMENT_LIMITS } from '@orca-cloud/relay-contract/assignment-invariants'
-import { RELAY_CLOSE_CODE } from '@orca-cloud/relay-contract/close-codes'
+import {
+  RELAY_CLOSE_CODE,
+  RELAY_PHONE_CLOSE_REASON
+} from '@orca-cloud/relay-contract/close-codes'
+import type { ConnectionOpen } from '@orca-cloud/relay-contract/control-messages'
 import {
   RelayAuthSchema,
   type RelayHello
 } from '@orca-cloud/relay-contract/credential-messages'
 import { RELAY_PROTOCOL_LIMITS } from '@orca-cloud/relay-contract/protocol-limits'
 import type WebSocket from 'ws'
+import type { RawData } from 'ws'
 import {
   awaitNextFrame,
   closeControlSocket,
@@ -15,14 +20,23 @@ import {
   untypedFrame
 } from './control-frame.js'
 import type { HomeRelayCredentialBinding, HomeRelayCredentialStore } from './credential-store.js'
+import type { HostDataLegRegistry } from './host-data-leg.js'
 import type { HostSessionRegistry } from './host-session.js'
 
 export type ClientConnectDeps = {
   store: HomeRelayCredentialStore
   sessions: HostSessionRegistry
+  dataLegs: HostDataLegRegistry
   now: () => number
   log: (line: string) => void
 }
+
+// A client frame that breaks the pre-attach rule (R5b-3).
+export const CLIENT_PROTOCOL_VIOLATION_CLOSE_CODE = 1008
+
+// Same prefix production drops (relay-server.ts:806-826): the client always sends
+// relay-auth on open, even when its bearer rode in the Authorization header.
+const REDUNDANT_RELAY_AUTH_PREFIX = Buffer.from('{"type":"relay-auth"')
 
 type Admission = { kind: 'invite' | 'resume'; binding: HomeRelayCredentialBinding }
 
@@ -41,7 +55,8 @@ export function runClientConnect(
 ): void {
   if (headerBearer !== null) {
     const auth = { v: 1, mode: 'connect', credential: headerBearer }
-    guardSocketStep(socket, deps.log, () => admit(socket, relayHostId, auth, deps))
+    // The relay-auth frame the client sends on open is still to come; it may be dropped.
+    guardSocketStep(socket, deps.log, () => admit(socket, relayHostId, auth, true, deps))
     return
   }
   awaitNextFrame(
@@ -49,7 +64,7 @@ export function runClientConnect(
     RELAY_PROTOCOL_LIMITS.firstFrameDeadlineMs,
     (raw, isBinary) =>
       guardSocketStep(socket, deps.log, () =>
-        admit(socket, relayHostId, isBinary ? null : untypedFrame(raw, 'relay-auth'), deps)
+        admit(socket, relayHostId, isBinary ? null : untypedFrame(raw, 'relay-auth'), false, deps)
       ),
     () => reject(socket, relayHostId, RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL, 'client', deps)
   )
@@ -59,6 +74,7 @@ function admit(
   socket: WebSocket,
   relayHostId: string,
   candidate: unknown,
+  leadingRelayAuthPending: boolean,
   deps: ClientConnectDeps
 ): void {
   if (socket.readyState !== socket.OPEN) {
@@ -84,23 +100,117 @@ function admit(
     reject(socket, relayHostId, RELAY_CLOSE_CODE.HOST_OFFLINE, admission.kind, deps)
     return
   }
-  const leaseExpiresAt = deps.now() + ASSIGNMENT_LIMITS.activityLeaseMs
+  const session = deps.sessions.get(relayHostId)!
+  const gate = gateClientFrames(socket, leadingRelayAuthPending, () => {
+    deps.log(
+      `relay-home: client-protocol-violation relayHostId=${relayHostId} kind=${admission.kind}`
+    )
+    closeControlSocket(socket, CLIENT_PROTOCOL_VIOLATION_CLOSE_CODE, 'protocol violation')
+  })
+  const { connId, connTicket } = deps.dataLegs.open({
+    relayHostId,
+    hostSocket: session.socket,
+    generation: session.generation,
+    client: socket,
+    nowMs: deps.now(),
+    attachDeadlineMs: RELAY_PROTOCOL_LIMITS.hostAttachDeadlineMs,
+    onAttach: (dataLeg) => {
+      gate.attached()
+      // Either side leaving ends the pair. Frames are spliced in Task 5c.
+      dataLeg.once('close', () =>
+        closeControlSocket(socket, RELAY_CLOSE_CODE.PEER_DROPPED, 'host data closed')
+      )
+      socket.once('close', () =>
+        closeControlSocket(dataLeg, RELAY_CLOSE_CODE.PEER_DROPPED, 'client left')
+      )
+      // C3: the ok hello goes out only now, once the host data leg is attached.
+      sendTypedFrame(socket, 'relay-hello', okHello(admission, deps.now()))
+      deps.log(`relay-home: client-attached relayHostId=${relayHostId} kind=${admission.kind}`)
+    },
+    onExpire: () =>
+      reject(
+        socket,
+        relayHostId,
+        RELAY_CLOSE_CODE.HOST_OFFLINE,
+        admission.kind,
+        deps,
+        RELAY_PHONE_CLOSE_REASON.HOST_ATTACH_TIMEOUT
+      )
+  })
+  // e2eeHello is omitted: forwarding the host's early e2ee ready to the client is not
+  // in scope, so the client sends its e2ee hello after the ok relay-hello.
+  const connectionOpen: ConnectionOpen = {
+    connId,
+    connTicket,
+    kind: admission.kind,
+    relayDeviceId: admission.binding.relayDeviceId,
+    attachDeadlineMs: RELAY_PROTOCOL_LIMITS.hostAttachDeadlineMs
+  }
+  // Production's wire type (host-session-registry.ts:1028; desktop
+  // relay-control-protocol.ts RelayConnectionOpenMessageSchema).
+  sendTypedFrame(session.socket, 'conn-open', connectionOpen)
+  deps.log(`relay-home: client-admitted relayHostId=${relayHostId} kind=${admission.kind}`)
+}
+
+function okHello(admission: Admission, nowMs: number): RelayHello {
+  const leaseExpiresAt = nowMs + ASSIGNMENT_LIMITS.activityLeaseMs
   // acceptedAs is always 'current': the client accepts only 'current' or 'grace'
   // (src/shared/remote-runtime/relay/mobile-relay-phone-protocol.ts:43), and a home
   // relay never rotates into a grace credential.
-  const hello: RelayHello =
-    admission.kind === 'invite'
-      ? { ok: true, credentialKind: 'invite', leaseExpiresAt }
-      : {
-          ok: true,
-          credentialKind: 'resume',
-          leaseExpiresAt,
-          acceptedCredentialVersion: admission.binding.credentialVersion,
-          acceptedAs: 'current',
-          resumeExpiresAt: admission.binding.expiresAtMs
-        }
-  sendTypedFrame(socket, 'relay-hello', hello)
-  deps.log(`relay-home: client-admitted relayHostId=${relayHostId} kind=${admission.kind}`)
+  return admission.kind === 'invite'
+    ? { ok: true, credentialKind: 'invite', leaseExpiresAt }
+    : {
+        ok: true,
+        credentialKind: 'resume',
+        leaseExpiresAt,
+        acceptedCredentialVersion: admission.binding.credentialVersion,
+        acceptedAs: 'current',
+        resumeExpiresAt: admission.binding.expiresAtMs
+      }
+}
+
+// The client's frames from admission on (R5a-5, R5b-3). The first frame, when the bearer
+// came in the header, is dropped if it is text starting with the relay-auth prefix,
+// whether it arrives before or after attach. Any other frame before attach is a protocol
+// violation. After attach nothing is forwarded yet (Task 5c splices).
+function gateClientFrames(
+  socket: WebSocket,
+  leadingRelayAuthPending: boolean,
+  onViolation: () => void
+): { attached: () => void } {
+  let leadingPending = leadingRelayAuthPending
+  let attached = false
+  const onMessage = (raw: RawData, isBinary: boolean): void => {
+    if (leadingPending) {
+      leadingPending = false
+      if (!isBinary && startsWithRelayAuth(raw)) {
+        return
+      }
+    }
+    if (!attached) {
+      socket.off('message', onMessage)
+      onViolation()
+    }
+  }
+  socket.on('message', onMessage)
+  socket.once('close', () => socket.off('message', onMessage))
+  return {
+    attached: () => {
+      attached = true
+    }
+  }
+}
+
+function startsWithRelayAuth(raw: RawData): boolean {
+  const head = Buffer.isBuffer(raw)
+    ? raw
+    : Array.isArray(raw)
+      ? Buffer.concat(raw)
+      : Buffer.from(raw)
+  return (
+    head.length >= REDUNDANT_RELAY_AUTH_PREFIX.length &&
+    head.subarray(0, REDUNDANT_RELAY_AUTH_PREFIX.length).equals(REDUNDANT_RELAY_AUTH_PREFIX)
+  )
 }
 
 // Order (rulings C2, F1, F2):
@@ -151,9 +261,15 @@ function reject(
   relayHostId: string,
   code: typeof RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL | typeof RELAY_CLOSE_CODE.HOST_OFFLINE,
   kind: string,
-  deps: ClientConnectDeps
+  deps: ClientConnectDeps,
+  closeReason?: string
 ): void {
-  const event = code === RELAY_CLOSE_CODE.HOST_OFFLINE ? 'client-host-offline' : 'client-refused'
+  const event =
+    closeReason === RELAY_PHONE_CLOSE_REASON.HOST_ATTACH_TIMEOUT
+      ? 'client-attach-timeout'
+      : code === RELAY_CLOSE_CODE.HOST_OFFLINE
+        ? 'client-host-offline'
+        : 'client-refused'
   deps.log(`relay-home: ${event} relayHostId=${relayHostId} kind=${kind}`)
   if (socket.readyState !== socket.OPEN) {
     return
@@ -163,6 +279,7 @@ function reject(
   closeControlSocket(
     socket,
     code,
-    code === RELAY_CLOSE_CODE.HOST_OFFLINE ? 'host offline' : 'relay connection rejected'
+    closeReason ??
+      (code === RELAY_CLOSE_CODE.HOST_OFFLINE ? 'host offline' : 'relay connection rejected')
   )
 }
