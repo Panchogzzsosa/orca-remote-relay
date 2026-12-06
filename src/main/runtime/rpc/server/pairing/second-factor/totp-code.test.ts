@@ -45,25 +45,43 @@ describe('verifyTotpCode', () => {
     })
   })
 
-  it('reports clock skew for a code five steps away and mismatch beyond ten', () => {
+  it('reports clock skew for codes 2 to 10 steps away and mismatch beyond ten', () => {
     const current = 40000000
-    const nowSeconds = current * 30
+    const reasonAt = (distance: number): unknown =>
+      verifyTotpCode({
+        seed,
+        code: totpCodeAt(seed, (current + distance) * 30),
+        nowSeconds: current * 30,
+        lastAcceptedStep: null
+      })
+
+    expect(reasonAt(2)).toEqual({ ok: false, reason: 'clock-skew' })
+    expect(reasonAt(-5)).toEqual({ ok: false, reason: 'clock-skew' })
+    expect(reasonAt(10)).toEqual({ ok: false, reason: 'clock-skew' })
+    expect(reasonAt(-11)).toEqual({ ok: false, reason: 'mismatch' })
+  })
+
+  it('reports replay for a used step outside the drift window', () => {
+    const current = 40000000
 
     expect(
       verifyTotpCode({
         seed,
-        code: totpCodeAt(seed, (current + 5) * 30),
-        nowSeconds,
-        lastAcceptedStep: null
+        code: totpCodeAt(seed, (current - 3) * 30),
+        nowSeconds: current * 30,
+        lastAcceptedStep: current - 3
       })
-    ).toEqual({ ok: false, reason: 'clock-skew' })
-    expect(
-      verifyTotpCode({
-        seed,
-        code: totpCodeAt(seed, (current - 11) * 30),
-        nowSeconds,
-        lastAcceptedStep: null
+    ).toEqual({ ok: false, reason: 'replay' })
+  })
+
+  it('refuses a clock that is not finite or is negative', () => {
+    const code = totpCodeAt(seed, 0)
+
+    for (const nowSeconds of [Number.NaN, -1]) {
+      expect(verifyTotpCode({ seed, code, nowSeconds, lastAcceptedStep: null })).toEqual({
+        ok: false,
+        reason: 'mismatch'
       })
-    ).toEqual({ ok: false, reason: 'mismatch' })
+    }
   })
 })

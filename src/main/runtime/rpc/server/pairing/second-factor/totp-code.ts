@@ -37,6 +37,9 @@ export function verifyTotpCode(args: {
   nowSeconds: number
   lastAcceptedStep: number | null
 }): TotpVerification {
+  if (!Number.isFinite(args.nowSeconds) || args.nowSeconds < 0) {
+    return { ok: false, reason: 'mismatch' }
+  }
   const code = args.code.trim()
   if (!CODE_PATTERN.test(code)) {
     return { ok: false, reason: 'format' }
@@ -65,10 +68,13 @@ export function verifyTotpCode(args: {
   }
 
   for (let distance = ACCEPTED_DRIFT_STEPS + 1; distance <= CLOCK_SKEW_MAX_STEPS; distance++) {
-    if (
-      stepMatches(args.seed, current - distance, candidate) ||
-      stepMatches(args.seed, current + distance, candidate)
-    ) {
+    for (const step of [current - distance, current + distance]) {
+      if (!stepMatches(args.seed, step, candidate)) {
+        continue
+      }
+      if (args.lastAcceptedStep !== null && step <= args.lastAcceptedStep) {
+        return { ok: false, reason: 'replay' }
+      }
       return { ok: false, reason: 'clock-skew' }
     }
   }
