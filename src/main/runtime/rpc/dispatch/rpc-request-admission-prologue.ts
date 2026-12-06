@@ -65,12 +65,12 @@ export function admitRpcRequest<M extends RpcMethod | RpcStreamingMethod>(
   const callerScope = pinnedCallerScope ?? options?.callerScope ?? OWNER_RPC_CALLER_SCOPE
   // The websocket path runs this before any forwarding; here it covers every path to admission.
   const relayRefusal = refuseRelayPairedCall(
-    { relayPaired: options?.relayPaired, framing: options?.framing },
     {
-      deviceId: options?.pairedDeviceId,
-      method: rawRequest.method,
-      executionHost: rawRequest.executionHost
-    }
+      relayPaired: options?.relayPaired,
+      framing: options?.framing,
+      relayDeviceId: options?.relayDeviceId
+    },
+    rawRequest
   )
   if (relayRefusal) {
     return reject(errorResponse(rawRequest.id, meta, ...relayRefusal))

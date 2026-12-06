@@ -36,7 +36,7 @@ function decodeBase32(value: string): Uint8Array {
 }
 
 /** The enrollment the gate reads synchronously, and the one queue every verify attempt runs through.
- *  The slot holds only what the store has saved, so it never runs ahead of disk. */
+ *  The slot is filled from disk or a saved success; only a failure count may be ahead of disk. */
 export class SecondFactorEnrollmentSlot {
   private record: EnrollmentRecord | null = null
   private store: EnrollmentRecordStore | null = null
@@ -79,17 +79,19 @@ export class SecondFactorEnrollmentSlot {
     if (!store) {
       return answer({ ok: false, reason: 'unavailable' }, 'unavailable (no enrollment store)')
     }
-    let record: EnrollmentRecord | null
-    try {
-      record = await store.load()
-    } catch {
-      return answer({ ok: false, reason: 'unavailable' }, 'unavailable (enrollment unreadable)')
+    let record = this.record
+    if (!record) {
+      try {
+        record = await store.load()
+      } catch {
+        return answer({ ok: false, reason: 'unavailable' }, 'unavailable (enrollment unreadable)')
+      }
+      if (!record || store !== this.store) {
+        return answer({ ok: false, reason: 'unavailable' }, 'unavailable (not enrolled)')
+      }
+      // Read from disk, so the slot may hold it without running ahead.
+      this.record = record
     }
-    if (!record || store !== this.store) {
-      return answer({ ok: false, reason: 'unavailable' }, 'unavailable (not enrolled)')
-    }
-    // Loaded from disk, so the slot may hold it without running ahead.
-    this.record = record
     const nowMs = this.nowMs()
     if (isLocked(record.lockout, nowMs)) {
       return answer({ ok: false, reason: 'locked' }, 'refused (locked)')
@@ -120,23 +122,38 @@ export class SecondFactorEnrollmentSlot {
         }
       }
     } catch {
-      return answer({ ok: false, reason: 'unavailable' }, 'unavailable (verification error)')
+      // Why: anything that does not accept the code counts as a failure, or a throw skips the lockout.
+      acceptedStep = null
     }
 
-    const ok = acceptedStep !== null
-    const lockout = recordAttempt(record.lockout, { ok, nowMs })
-    const next: EnrollmentRecord =
-      acceptedStep !== null
-        ? {
-            ...record,
-            lockout,
-            backupCodeHashes: remainingBackupHashes,
-            verifiedDevices: {
-              ...record.verifiedDevices,
-              [deviceId]: { lastVerifiedMs: nowMs, lastAcceptedStep: acceptedStep }
-            }
-          }
-        : { ...record, lockout }
+    const lockout = recordAttempt(record.lockout, { ok: acceptedStep !== null, nowMs })
+    if (acceptedStep === null) {
+      // Why: the count lives in memory even when disk refuses it, so save failures buy no guesses.
+      const failed = { ...record, lockout }
+      if (store === this.store) {
+        this.record = failed
+      }
+      const outcome = isLocked(lockout, nowMs)
+        ? `rejected (${method}), now locked`
+        : `rejected (${method})`
+      try {
+        await store.save(failed)
+      } catch {
+        this.log(`[runtime] second-factor verify failure not saved for device ${deviceId}`)
+      }
+      return isLocked(lockout, nowMs)
+        ? answer({ ok: false, reason: 'locked' }, outcome)
+        : answer({ ok: false, reason: 'invalid-code' }, outcome)
+    }
+    const next: EnrollmentRecord = {
+      ...record,
+      lockout,
+      backupCodeHashes: remainingBackupHashes,
+      verifiedDevices: {
+        ...record.verifiedDevices,
+        [deviceId]: { lastVerifiedMs: nowMs, lastAcceptedStep: acceptedStep }
+      }
+    }
     try {
       await store.save(next)
     } catch {
@@ -145,12 +162,7 @@ export class SecondFactorEnrollmentSlot {
     if (store === this.store) {
       this.record = next
     }
-    if (ok) {
-      return answer({ ok: true }, `accepted (${method})`)
-    }
-    return isLocked(lockout, nowMs)
-      ? answer({ ok: false, reason: 'locked' }, `rejected (${method}), now locked`)
-      : answer({ ok: false, reason: 'invalid-code' }, `rejected (${method})`)
+    return answer({ ok: true }, `accepted (${method})`)
   }
 }
 

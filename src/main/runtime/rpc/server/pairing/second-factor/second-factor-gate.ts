@@ -1,7 +1,7 @@
 import { SECOND_FACTOR_VERIFY_METHOD } from '../../../../../../shared/remote-runtime/pairing/second-factor-verify-contract'
 import type { EnrollmentRecord } from './second-factor-enrollment-store'
 import { isLocked } from './totp-attempt-lockout'
-import { secondFactorEnrollment } from './second-factor-enrollment-slot'
+import { secondFactorEnrollment } from './second-factor-verifier'
 import type { DeviceEntry } from '../device-entry'
 import type { AuthenticatedMobileSocket } from '../../../mobile/mobile-socket-wiring'
 
@@ -9,7 +9,12 @@ export const REVERIFY_MS = 30 * 24 * 60 * 60 * 1000
 
 export type RelayPairedFraming = 'v2' | 'legacy'
 
-export type RelayStamp = { relayPaired?: true; framing?: RelayPairedFraming }
+/** relayDeviceId is the socket's own device: on a view call it differs from pairedDeviceId. */
+export type RelayStamp = {
+  relayPaired?: true
+  framing?: RelayPairedFraming
+  relayDeviceId?: string
+}
 
 export type RelayGateVerdict =
   | { allowed: true }
@@ -43,7 +48,7 @@ export function gateRelayRuntimeCall(args: {
 /** What the socket proved: set only for a runtime device paired or connected over Relay (either
  *  signal is enough, fail closed). Phones and teammates' share devices are not runtime clients. */
 export function relayStampOf(
-  device: Pick<DeviceEntry, 'scope' | 'relayBinding'>,
+  device: Pick<DeviceEntry, 'deviceId' | 'scope' | 'relayBinding'>,
   socket: Pick<AuthenticatedMobileSocket, 'transport' | 'transcriptHashB64'> | undefined
 ): RelayStamp {
   if (device.scope !== 'runtime') {
@@ -52,17 +57,25 @@ export function relayStampOf(
   if (socket?.transport.transport !== 'relay' && device.relayBinding === undefined) {
     return {}
   }
-  return { relayPaired: true, framing: socket?.transcriptHashB64 ? 'v2' : 'legacy' }
+  return {
+    relayPaired: true,
+    framing: socket?.transcriptHashB64 ? 'v2' : 'legacy',
+    relayDeviceId: device.deviceId
+  }
 }
 
-/** Every refusal a relay-paired call can get before admission, in order: legacy framing, a verify
- *  sent to another host, then the gate. Null for a caller that is not relay-paired. */
+/** Every refusal before admission, in order: a verify sent to another host (any caller), then for a
+ *  relay-paired caller legacy framing and the gate. */
 export function refuseRelayPairedCall(
   stamp: RelayStamp,
-  call: { deviceId: string | undefined; method: string; executionHost: unknown },
+  call: { method: string; executionHost?: unknown },
   record: EnrollmentRecord | null = secondFactorEnrollment.current(),
   nowMs: number = Date.now()
 ): [code: string, message: string] | null {
+  // Why: verify always runs against this host's own record, so it is never forwarded.
+  if (call.method === SECOND_FACTOR_VERIFY_METHOD && call.executionHost !== undefined) {
+    return ['forbidden', 'secondFactor.verify runs only on this computer']
+  }
   if (stamp.relayPaired !== true) {
     return null
   }
@@ -70,13 +83,15 @@ export function refuseRelayPairedCall(
   if (stamp.framing !== 'v2') {
     return ['forbidden', 'Relay-paired devices must connect with v2 end-to-end encryption']
   }
-  if (call.method === SECOND_FACTOR_VERIFY_METHOD && call.executionHost !== undefined) {
-    return ['forbidden', 'secondFactor.verify runs only on this computer']
-  }
   const verdict =
-    call.deviceId === undefined
+    stamp.relayDeviceId === undefined
       ? ({ allowed: false, reason: 'second-factor-required' } as const)
-      : gateRelayRuntimeCall({ deviceId: call.deviceId, method: call.method, record, nowMs })
+      : gateRelayRuntimeCall({
+          deviceId: stamp.relayDeviceId,
+          method: call.method,
+          record,
+          nowMs
+        })
   if (verdict.allowed) {
     return null
   }
@@ -91,9 +106,5 @@ export function refuseRelaySocketCall(
   socket: Pick<AuthenticatedMobileSocket, 'transport' | 'transcriptHashB64'> | undefined,
   request: { method: string; executionHost?: unknown }
 ): [code: string, message: string] | null {
-  return refuseRelayPairedCall(relayStampOf(device, socket), {
-    deviceId: device.deviceId,
-    method: request.method,
-    executionHost: request.executionHost
-  })
+  return refuseRelayPairedCall(relayStampOf(device, socket), request)
 }

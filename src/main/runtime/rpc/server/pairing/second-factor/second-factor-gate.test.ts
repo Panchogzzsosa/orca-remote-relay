@@ -14,6 +14,9 @@ import type { DeviceEntry } from '../device-entry'
 import { OrcaRuntimeRpcServer } from '../../runtime-rpc'
 import { relayRuntimeClientCall } from '../../runtime-client-relay-dispatch'
 import type * as RelayDispatch from '../../runtime-client-relay-dispatch'
+import { RpcDispatcher } from '../../../dispatcher'
+import { routeOwnerDeviceViewRequest } from '../../../../../bots/team-share/teammate-peer-view-request'
+import type * as PeerViewRequest from '../../../../../bots/team-share/teammate-peer-view-request'
 import { totpCodeAt } from './totp-code'
 import { mintBackupCodes } from './backup-codes'
 import { LOCKOUT_MS } from './totp-attempt-lockout'
@@ -23,7 +26,7 @@ import {
   SecondFactorEnrollmentSlot,
   secondFactorEnrollment,
   type EnrollmentRecordStore
-} from './second-factor-enrollment-slot'
+} from './second-factor-verifier'
 import { SECOND_FACTOR_METHODS } from '../../../methods/second-factor/second-factor'
 
 vi.mock('../../runtime-client-relay-dispatch', async (importOriginal) => {
@@ -31,7 +34,13 @@ vi.mock('../../runtime-client-relay-dispatch', async (importOriginal) => {
   return { ...actual, relayRuntimeClientCall: vi.fn(actual.relayRuntimeClientCall) }
 })
 
+vi.mock('../../../../../bots/team-share/teammate-peer-view-request', async (importOriginal) => {
+  const actual = await importOriginal<PeerViewRequestModule>()
+  return { ...actual, routeOwnerDeviceViewRequest: vi.fn(actual.routeOwnerDeviceViewRequest) }
+})
+
 type RelayDispatchModule = typeof RelayDispatch
+type PeerViewRequestModule = typeof PeerViewRequest
 
 // RFC 6238's SHA-1 seed, "12345678901234567890", in base32.
 const SEED_BASE32 = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
@@ -163,14 +172,18 @@ describe('gateRelayRuntimeCall', () => {
 })
 
 describe('secondFactor.verify', () => {
-  it('accepts a backup code once; the same code again is invalid-code', async () => {
-    const { plain, hashes } = await mintBackupCodes((n) => randomBytes(n))
-    const { slot, store } = slotWith(record({ backupCodeHashes: hashes }))
-    expect(await slot.verify(DEVICE, plain[0]!)).toEqual({ ok: true })
-    expect(store.saved()!.backupCodeHashes).toHaveLength(hashes.length - 1)
-    expect(store.saved()!.verifiedDevices[DEVICE]!.lastAcceptedStep).toBe(-1)
-    expect(await slot.verify(DEVICE, plain[0]!)).toEqual({ ok: false, reason: 'invalid-code' })
-  }, 30_000)
+  it(
+    'accepts a backup code once; the same code again is invalid-code',
+    async () => {
+      const { plain, hashes } = await mintBackupCodes((n) => randomBytes(n))
+      const { slot, store } = slotWith(record({ backupCodeHashes: hashes }))
+      expect(await slot.verify(DEVICE, plain[0]!)).toEqual({ ok: true })
+      expect(store.saved()!.backupCodeHashes).toHaveLength(hashes.length - 1)
+      expect(store.saved()!.verifiedDevices[DEVICE]!.lastAcceptedStep).toBe(-1)
+      expect(await slot.verify(DEVICE, plain[0]!)).toEqual({ ok: false, reason: 'invalid-code' })
+    },
+    /* Why: each backup mint or consume runs ten scrypt hashes at N=2^15. */ 30_000
+  )
 
   it('accepts one TOTP code exactly once when two verifies race', async () => {
     const { slot } = slotWith(record())
@@ -197,22 +210,46 @@ describe('secondFactor.verify', () => {
     expect(mismatched).toEqual(malformed)
   })
 
-  it('logs every attempt by device and outcome, never the submitted code', async () => {
-    const { plain, hashes } = await mintBackupCodes((n) => randomBytes(n))
-    const { slot, lines } = slotWith(record({ backupCodeHashes: hashes }))
+  it('counts failures whose save rejects, so five of them lock even a correct code', async () => {
+    const { slot, store } = slotWith(record())
+    store.save.mockRejectedValue(new Error('disk full'))
     const right = codeAt(NOW_MS)
     const wrong = String((Number(right) + 1) % 1_000_000).padStart(6, '0')
-    await slot.verify(DEVICE, wrong)
-    await slot.verify(DEVICE, right)
-    await slot.verify(DEVICE, plain[1]!)
-    expect(lines).toHaveLength(3)
-    for (const line of lines) {
-      expect(line).toContain(DEVICE)
-      for (const secret of [wrong, right, plain[1]!, plain[1]!.replace('-', ''), SEED_BASE32]) {
-        expect(line).not.toContain(secret)
-      }
+    for (let i = 0; i < 4; i++) {
+      expect(await slot.verify(DEVICE, wrong)).toEqual({ ok: false, reason: 'invalid-code' })
     }
-  }, 30_000)
+    expect(await slot.verify(DEVICE, wrong)).toEqual({ ok: false, reason: 'locked' })
+    expect(await slot.verify(DEVICE, right)).toEqual({ ok: false, reason: 'locked' })
+    expect(
+      gateRelayRuntimeCall({
+        deviceId: DEVICE,
+        method: 'terminal.create',
+        record: slot.current(),
+        nowMs: NOW_MS
+      })
+    ).toEqual({ allowed: false, reason: 'locked' })
+  })
+
+  it(
+    'logs every attempt by device and outcome, never the submitted code',
+    async () => {
+      const { plain, hashes } = await mintBackupCodes((n) => randomBytes(n))
+      const { slot, lines } = slotWith(record({ backupCodeHashes: hashes }))
+      const right = codeAt(NOW_MS)
+      const wrong = String((Number(right) + 1) % 1_000_000).padStart(6, '0')
+      await slot.verify(DEVICE, wrong)
+      await slot.verify(DEVICE, right)
+      await slot.verify(DEVICE, plain[1]!)
+      expect(lines).toHaveLength(3)
+      for (const line of lines) {
+        expect(line).toContain(DEVICE)
+        for (const secret of [wrong, right, plain[1]!, plain[1]!.replace('-', ''), SEED_BASE32]) {
+          expect(line).not.toContain(secret)
+        }
+      }
+    },
+    /* Why: each backup mint or consume runs ten scrypt hashes at N=2^15. */ 30_000
+  )
 })
 
 describe('the websocket path for a relay-paired device', () => {
@@ -234,8 +271,8 @@ describe('the websocket path for a relay-paired device', () => {
           permission: 'workspace',
           share: 'not-shared',
           params: null,
-          handler: () => {
-            ran()
+          handler: (_params, ctx) => {
+            ran(ctx.pairedDeviceId)
             return { ranHere: true }
           }
         })
@@ -298,6 +335,7 @@ describe('the websocket path for a relay-paired device', () => {
 
   async function verifyThroughSlot(deviceId: string) {
     secondFactorEnrollment.attachStore(memoryStore(record()))
+    // ast-grep-ignore: test-no-wall-clock -- the shared verifier and the dispatch path read the real clock; a code from it is valid for this step.
     expect(await secondFactorEnrollment.verify(deviceId, codeAt(Date.now()))).toEqual({ ok: true })
   }
 
@@ -350,5 +388,75 @@ describe('the websocket path for a relay-paired device', () => {
       }
     )
     expect(relayRuntimeClientCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a direct device sending secondFactor.verify to another host, before relaying', async () => {
+    const { registry, forward, call } = desktop()
+    const laptop = registry.addDevice('Laptop', 'runtime')
+    expect(
+      await call(
+        laptop,
+        'secondFactor.verify',
+        { over: 'direct', framing: 'v2' },
+        { executionHost: OWN_WSL, params: { code: '000000' } }
+      )
+    ).toMatchObject({ ok: false, error: { code: 'forbidden' } })
+    expect(relayRuntimeClientCall).not.toHaveBeenCalled()
+    expect(forward).not.toHaveBeenCalled()
+  })
+
+  it('judges the socket device, not the viewed one, on the owner-view path', async () => {
+    const { registry, ran, call } = desktop()
+    const laptop = registry.addDevice('Laptop', 'runtime')
+    await verifyThroughSlot(laptop.deviceId)
+    vi.mocked(routeOwnerDeviceViewRequest).mockImplementationOnce((request) => ({
+      kind: 'view',
+      request,
+      deviceId: 'peer-view-device',
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: a plain paired scope keeps teammate admission out of this gate test.
+      callerScope: { kind: 'runtime-paired', grants: [] } as never,
+      view: 'person:teammate'
+    }))
+    expect(await call(laptop, 'terminal.create', { over: 'relay', framing: 'v2' })).toMatchObject({
+      ok: true
+    })
+    expect(ran).toHaveBeenCalledExactlyOnceWith('peer-view-device')
+  })
+})
+
+describe('the admission prologue', () => {
+  it('refuses a relay-paired call without a verification, by the stamped options', async () => {
+    const ran = vi.fn()
+    const dispatcher = new RpcDispatcher({
+      runtime: new OrcaRuntimeService(),
+      methods: [
+        defineMethod({
+          name: 'terminal.create',
+          permission: 'workspace',
+          share: 'not-shared',
+          params: null,
+          handler: () => {
+            ran()
+            return {}
+          }
+        })
+      ]
+    })
+    const request = { id: 'r1', authToken: '', method: 'terminal.create' }
+    const scope = { kind: 'runtime-paired', grants: [] } as const
+    expect(
+      await dispatcher.dispatch(request, {
+        callerScope: scope,
+        pairedDeviceId: DEVICE,
+        relayPaired: true,
+        framing: 'v2',
+        relayDeviceId: DEVICE
+      })
+    ).toMatchObject({ ok: false, error: { code: 'second-factor-required' } })
+    expect(ran).not.toHaveBeenCalled()
+    // Unstamped, the same call is a direct device's and runs.
+    expect(
+      await dispatcher.dispatch(request, { callerScope: scope, pairedDeviceId: DEVICE })
+    ).toMatchObject({ ok: true })
   })
 })

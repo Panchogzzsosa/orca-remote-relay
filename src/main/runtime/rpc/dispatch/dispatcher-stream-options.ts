@@ -38,6 +38,8 @@ export type RpcDispatchStreamingOptions = Pick<
   relayPaired?: true
   /** The e2ee framing that device's socket negotiated; read only when relayPaired is set. */
   framing?: RelayPairedFraming
+  /** The socket's own device, which the gate judges; a view call's pairedDeviceId is another's. */
+  relayDeviceId?: string
   /** Aborts when the caller's connection closes; only for the dispatcher's own waits, never handlers. */
   connectionSignal?: AbortSignal
   /** In-process callers: runs after admission and feature waits, just before the handler; a throw

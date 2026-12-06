@@ -3,7 +3,7 @@ import {
   SECOND_FACTOR_VERIFY_METHOD,
   SecondFactorVerifyParamsSchema
 } from '../../../../../shared/remote-runtime/pairing/second-factor-verify-contract'
-import { secondFactorEnrollment } from '../../server/pairing/second-factor/second-factor-enrollment-slot'
+import { secondFactorEnrollment } from '../../server/pairing/second-factor/second-factor-verifier'
 
 export const SECOND_FACTOR_METHODS = [
   defineMethod({

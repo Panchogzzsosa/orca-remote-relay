@@ -59,6 +59,7 @@ type PairedDeviceContext = Pick<
   | 'pairingDirectEndpoints'
   | 'relayPaired'
   | 'framing'
+  | 'relayDeviceId'
 >
 
 export class RuntimeRpcDeviceDispatch extends RuntimeRpcBotShareDevices {
@@ -153,7 +154,7 @@ export class RuntimeRpcDeviceDispatch extends RuntimeRpcBotShareDevices {
       /** Stamped on this connection's status.get, beside the runtime's own capabilities. */
       connectionCapabilities?: readonly string[]
       /** A view call's Relay stamp; a full pairing's comes with `paired`. */
-      relay?: Pick<RpcDispatchStreamingOptions, 'relayPaired' | 'framing'>
+      relay?: Pick<RpcDispatchStreamingOptions, 'relayPaired' | 'framing' | 'relayDeviceId'>
     },
     paired: Partial<PairedDeviceContext> = {}
   ): Promise<void> {
