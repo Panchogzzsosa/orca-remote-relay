@@ -43,4 +43,25 @@ describe('loadHomeRelayConfig', () => {
     const { ORCA_HOME_RELAY_DATA_FILE: _omit, ...env } = baseEnv
     expect(() => loadHomeRelayConfig(env)).toThrow()
   })
+
+  it('rejects a non-https Orca JWKS URL', () => {
+    for (const value of ['http://orca.example.com/.well-known/jwks.json', 'not a url']) {
+      expect(() =>
+        loadHomeRelayConfig({ ...baseEnv, ORCA_HOME_RELAY_ORCA_JWKS_URL: value })
+      ).toThrow()
+    }
+  })
+
+  it('rejects an Orca issuer that is not a canonical https origin', () => {
+    for (const value of [
+      'http://orca.example.com',
+      'https://orca.example.com/',
+      'https://orca.example.com/issuer',
+      'orca'
+    ]) {
+      expect(() =>
+        loadHomeRelayConfig({ ...baseEnv, ORCA_HOME_RELAY_ORCA_ISSUER: value })
+      ).toThrow()
+    }
+  })
 })

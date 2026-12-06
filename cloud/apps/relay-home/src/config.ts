@@ -12,12 +12,23 @@ const httpsOrigin = z.string().refine(
   { message: 'must be an https origin with no path or trailing slash' }
 )
 
+const httpsUrl = z.string().refine(
+  (value) => {
+    try {
+      return new URL(value).protocol === 'https:'
+    } catch {
+      return false
+    }
+  },
+  { message: 'must be an https url' }
+)
+
 const envSchema = z.object({
   ORCA_HOME_RELAY_PORT: z.coerce.number().int().min(1).max(65535).default(8080),
   ORCA_HOME_RELAY_PUBLIC_ORIGIN: httpsOrigin,
   ORCA_HOME_RELAY_DATA_FILE: z.string().min(1),
-  ORCA_HOME_RELAY_ORCA_ISSUER: z.string().min(1),
-  ORCA_HOME_RELAY_ORCA_JWKS_URL: z.string().url(),
+  ORCA_HOME_RELAY_ORCA_ISSUER: httpsOrigin,
+  ORCA_HOME_RELAY_ORCA_JWKS_URL: httpsUrl,
   ORCA_HOME_RELAY_ORCA_AUDIENCE: z.string().min(1)
 })
 
