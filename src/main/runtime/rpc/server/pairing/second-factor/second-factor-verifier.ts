@@ -1,4 +1,5 @@
 import { consumeBackupCode } from './backup-codes'
+import { decodeBase32 } from './base32-codec'
 import { RelayConnectionRegistry } from './relay-connection-registry'
 import type {
   EnrollmentRecord,
@@ -7,10 +8,9 @@ import type {
 import { isLocked, recordAttempt } from './totp-attempt-lockout'
 import { verifyTotpCode } from './totp-code'
 
-export type EnrollmentRecordStore = Pick<SecondFactorEnrollmentStore, 'load' | 'save'> &
-  Partial<Pick<SecondFactorEnrollmentStore, 'clear'>>
+export type EnrollmentRecordStore = Pick<SecondFactorEnrollmentStore, 'load' | 'save' | 'clear'>
 
-export type SlotLoadResult = 'enrolled' | 'not-enrolled' | 'unreadable' | 'unavailable'
+export type SlotLoadResult = 'enrolled' | 'not-enrolled' | 'unreadable' | 'unavailable' | 'revoked'
 export type SlotInstallResult = 'installed' | 'already-enrolled' | 'unreadable' | 'unavailable'
 
 export type SecondFactorVerifyResult =
@@ -18,33 +18,14 @@ export type SecondFactorVerifyResult =
   | { ok: false; reason: 'invalid-code' | 'locked' | 'unavailable' }
 
 const TOTP_SHAPE = /^\d{6}$/
-const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
-
-function decodeBase32(value: string): Uint8Array {
-  const clean = value.replace(/=+$/, '').toUpperCase()
-  const bytes: number[] = []
-  let bits = 0
-  let buffer = 0
-  for (const char of clean) {
-    const index = BASE32_ALPHABET.indexOf(char)
-    if (index === -1) {
-      throw new Error('Second-factor seed is not base32')
-    }
-    buffer = (buffer << 5) | index
-    bits += 5
-    if (bits >= 8) {
-      bits -= 8
-      bytes.push((buffer >> bits) & 0xff)
-    }
-  }
-  return Uint8Array.from(bytes)
-}
-
 /** The enrollment the gate reads synchronously, and the one queue every verify attempt runs through.
  *  The slot is filled from disk or a saved success; only a failure count may be ahead of disk. */
 export class SecondFactorEnrollmentSlot {
   private record: EnrollmentRecord | null = null
   private store: EnrollmentRecordStore | null = null
+  // Why: a reset whose file removal failed must not let a lazy load bring the old record back.
+  private revoked = false
+  private unreadable = false
   private queue: Promise<unknown> = Promise.resolve()
   private readonly nowMs: () => number
   private readonly log: (line: string) => void
@@ -66,10 +47,22 @@ export class SecondFactorEnrollmentSlot {
     return this.record
   }
 
+  /** True after a reset whose file removal failed, until a new record is installed. */
+  isRevoked(): boolean {
+    return this.revoked
+  }
+
+  /** True when the last read of the record file failed to decrypt or parse. */
+  isUnreadable(): boolean {
+    return this.unreadable
+  }
+
   /** Desktop startup attaches the production store. Attaching (or detaching) clears the slot: default-deny. */
   attachStore(store: EnrollmentRecordStore | null): void {
     this.store = store
     this.record = null
+    this.revoked = false
+    this.unreadable = false
   }
 
   verify(deviceId: string, code: string): Promise<SecondFactorVerifyResult> {
@@ -84,16 +77,23 @@ export class SecondFactorEnrollmentSlot {
       if (!store) {
         return 'unavailable'
       }
+      if (this.revoked) {
+        return 'revoked'
+      }
       try {
         const record = await store.load()
         if (store === this.store) {
           this.record = record
+          this.unreadable = false
           if (record) {
             this.connections?.armMissingExpiries()
           }
         }
         return record ? 'enrolled' : 'not-enrolled'
       } catch {
+        if (store === this.store) {
+          this.unreadable = true
+        }
         // Never log the record or the file's contents.
         this.log('[runtime] second-factor enrollment unreadable; remote access stays refused')
         return 'unreadable'
@@ -109,7 +109,8 @@ export class SecondFactorEnrollmentSlot {
         return 'unavailable'
       }
       let existing = this.record
-      if (!existing) {
+      // Why: a revoked record still on disk is one the owner already reset, so it may be replaced.
+      if (!existing && !this.revoked) {
         try {
           existing = await store.load()
         } catch {
@@ -123,6 +124,8 @@ export class SecondFactorEnrollmentSlot {
       await store.save(record)
       if (store === this.store) {
         this.record = record
+        this.revoked = false
+        this.unreadable = false
       }
       return 'installed'
     })
@@ -131,13 +134,19 @@ export class SecondFactorEnrollmentSlot {
   /** Removes the enrollment from disk and the slot. Throws when the file could not be removed. */
   clear(): Promise<void> {
     return this.enqueue(async () => {
+      this.revoked = true
       // Why: an empty slot only denies, so it may run ahead of disk here.
       this.record = null
       const store = this.store
-      if (!store?.clear) {
+      if (!store) {
         throw new Error('No second-factor enrollment store to clear')
       }
       await store.clear()
+      if (store === this.store) {
+        // The file is gone, so a lazy load finds nothing.
+        this.revoked = false
+        this.unreadable = false
+      }
     })
   }
 
@@ -169,6 +178,9 @@ export class SecondFactorEnrollmentSlot {
       return answer({ ok: false, reason: 'unavailable' }, 'unavailable (no enrollment store)')
     }
     let record = this.record
+    if (!record && this.revoked) {
+      return answer({ ok: false, reason: 'unavailable' }, 'unavailable (enrollment reset)')
+    }
     if (!record) {
       try {
         record = await store.load()

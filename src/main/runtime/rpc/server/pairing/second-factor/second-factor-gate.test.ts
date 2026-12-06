@@ -70,6 +70,7 @@ function memoryStore(initial: EnrollmentRecord | null) {
     save: vi.fn(async (next: EnrollmentRecord) => {
       saved = structuredClone(next)
     }),
+    clear: vi.fn(async () => void (saved = null)),
     saved: () => saved
   } satisfies EnrollmentRecordStore & { saved: () => EnrollmentRecord | null }
   return store

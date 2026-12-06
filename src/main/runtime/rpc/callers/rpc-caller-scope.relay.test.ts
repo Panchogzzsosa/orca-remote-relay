@@ -127,7 +127,8 @@ async function verifyDevice() {
     load: async () => (saved ? structuredClone(saved) : null),
     save: async (next) => {
       saved = structuredClone(next)
-    }
+    },
+    clear: async () => void (saved = null)
   })
   // ast-grep-ignore: test-no-wall-clock -- the dispatch path reads the real clock; a code from it is valid for this step.
   const code = totpCodeAt(SEED, Math.floor(Date.now() / 1000))

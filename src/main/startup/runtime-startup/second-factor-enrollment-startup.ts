@@ -27,8 +27,7 @@ function isSecureStorageAvailable(): boolean {
   }
 }
 
-/** R9-1, R10-1, R15-11: attaches the encrypted store, loads the slot from disk (awaited), and
- *  registers the owner's enrollment IPC. A failed load leaves the slot null: default deny. */
+/** R9-1, R10-1, R15-11: attach the guarded store, register IPC, await the load; failure stays null. */
 export async function startSecondFactorEnrollment(userDataPath: string): Promise<void> {
   const store = new SecondFactorEnrollmentStore({
     filePath: join(userDataPath, ENROLLMENT_FILE_NAME),

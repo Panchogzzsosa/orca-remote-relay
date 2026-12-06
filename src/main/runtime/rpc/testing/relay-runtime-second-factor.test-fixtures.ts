@@ -21,7 +21,8 @@ export function enrollRelaySecondFactor(cleanups: (() => Promise<void> | void)[]
   }
   secondFactorEnrollment.attachStore({
     load: async () => structuredClone(enrollment),
-    save: async (next) => void (enrollment = structuredClone(next))
+    save: async (next) => void (enrollment = structuredClone(next)),
+    clear: async () => void (enrollment = null)
   })
   cleanups.push(() => secondFactorEnrollment.attachStore(null))
 }

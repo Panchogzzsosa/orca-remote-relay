@@ -6,6 +6,7 @@ import type {
   SecondFactorResetResult
 } from '../../../../../../shared/remote-runtime/pairing/second-factor-enrollment-contract'
 import { mintBackupCodes } from './backup-codes'
+import { encodeBase32 } from './base32-codec'
 import type { RelayConnectionRegistry } from './relay-connection-registry'
 import type { EnrollmentRecord } from './second-factor-enrollment-store'
 import type { SecondFactorEnrollmentSlot } from './second-factor-verifier'
@@ -13,27 +14,8 @@ import { isLocked, recordAttempt, type LockoutState } from './totp-attempt-locko
 import { verifyTotpCode } from './totp-code'
 
 const SEED_BYTES = 20
-const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
 // R15-5: no account identifier goes into the QR.
 const OTPAUTH_LABEL = 'Orca:remote-access'
-
-function encodeBase32(bytes: Uint8Array): string {
-  let out = ''
-  let buffer = 0
-  let bits = 0
-  for (const byte of bytes) {
-    buffer = (buffer << 8) | byte
-    bits += 8
-    while (bits >= 5) {
-      bits -= 5
-      out += BASE32_ALPHABET[(buffer >> bits) & 31]
-    }
-  }
-  if (bits > 0) {
-    out += BASE32_ALPHABET[(buffer << (5 - bits)) & 31]
-  }
-  return out
-}
 
 function otpauthUri(seedBase32: string): string {
   return `otpauth://totp/${OTPAUTH_LABEL}?secret=${seedBase32}&issuer=Orca&algorithm=SHA1&digits=6&period=30`
@@ -42,7 +24,10 @@ function otpauthUri(seedBase32: string): string {
 type PendingSeed = { seed: Uint8Array; seedBase32: string }
 
 export type SecondFactorEnrollmentDeps = {
-  slot: Pick<SecondFactorEnrollmentSlot, 'current' | 'loadFromDisk' | 'install' | 'clear'>
+  slot: Pick<
+    SecondFactorEnrollmentSlot,
+    'current' | 'isRevoked' | 'isUnreadable' | 'loadFromDisk' | 'install' | 'clear'
+  >
   connections: Pick<RelayConnectionRegistry, 'closeAll'>
   /** False when the OS secret store cannot protect the seed; enroll and confirm then refuse. */
   isSecureStorageAvailable: () => boolean
@@ -51,8 +36,7 @@ export type SecondFactorEnrollmentDeps = {
   log?: (line: string) => void
 }
 
-/** The Mac owner's enrollment. The pending seed lives only in memory until a code confirms it
- *  (R15-3), so every record on disk is confirmed. */
+/** R15-3: the pending seed stays in memory until a code confirms it, so every stored record is confirmed. */
 export class SecondFactorEnrollment {
   private pending: PendingSeed | null = null
   // Why: per process, not per seed, so neither reset nor a new enroll buys more guesses.
@@ -75,7 +59,16 @@ export class SecondFactorEnrollment {
   }
 
   status(): SecondFactorEnrollmentStatus {
-    return { enrolled: this.slot.current() !== null, pendingEnrollment: this.pending !== null }
+    return {
+      enrolled: this.slot.current() !== null,
+      pendingEnrollment: this.pending !== null,
+      resetPending: this.slot.isRevoked(),
+      storage: !this.isSecureStorageAvailable()
+        ? 'unavailable'
+        : this.slot.isUnreadable()
+          ? 'unreadable'
+          : 'ready'
+    }
   }
 
   enroll(): Promise<SecondFactorEnrollResult> {

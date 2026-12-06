@@ -57,7 +57,8 @@ function enrolledHost(
     load: async () => structuredClone(saved),
     save: async (next) => {
       saved = structuredClone(next)
-    }
+    },
+    clear: async () => {}
   }
   const registry: RelayConnectionRegistry = new RelayConnectionRegistry({
     readLastVerifiedMs: (deviceId) => slot.current()?.verifiedDevices[deviceId]?.lastVerifiedMs

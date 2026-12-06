@@ -9,7 +9,13 @@ export const SECOND_FACTOR_ENROLLMENT_CHANNELS = {
   reset: 'secondFactorEnrollment:reset'
 } as const
 
-export type SecondFactorEnrollmentStatus = { enrolled: boolean; pendingEnrollment: boolean }
+export type SecondFactorEnrollmentStatus = {
+  enrolled: boolean
+  pendingEnrollment: boolean
+  // A reset whose file removal failed: the old record stays revoked in this process; retry reset.
+  resetPending: boolean
+  storage: 'ready' | 'unavailable' | 'unreadable'
+}
 
 export type SecondFactorEnrollResult =
   | { ok: true; otpauthUri: string }
