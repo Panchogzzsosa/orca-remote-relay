@@ -8,6 +8,8 @@ import { HomeRelayCredentialStore } from './credential-store.js'
 const RESUME_BEARER = 'test-resume-bearer'
 const RESUME_HASH = 'y3D1MLF3XPIabbHlTNoawn77wcv7ITziloucyWLxtNE'
 const INVITE_HASH = 'invite-hash-literal-0001'
+const OWNER = 'user-sub-1'
+const FAR_FUTURE = 10_000_000
 
 describe('HomeRelayCredentialStore', () => {
   let dir: string
@@ -24,13 +26,21 @@ describe('HomeRelayCredentialStore', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  it('persists the hash and never the plaintext bearer', () => {
+  function provision(
+    overrides: Partial<Parameters<HomeRelayCredentialStore['provision']>[0]> = {}
+  ): void {
     store.provision({
       relayHostId: 'host-1',
       kind: 'resume',
       credentialHash: RESUME_HASH,
-      expiresAtMs: null
+      expiresAtMs: FAR_FUTURE,
+      ownerSub: OWNER,
+      ...overrides
     })
+  }
+
+  it('persists the hash and never the plaintext bearer', () => {
+    provision()
     store.close()
     const bytes = readFileSync(file).toString('latin1')
     expect(bytes).toContain(RESUME_HASH)
@@ -40,101 +50,110 @@ describe('HomeRelayCredentialStore', () => {
   })
 
   it('keeps credentials across a restart', () => {
-    store.provision({
-      relayHostId: 'host-1',
-      kind: 'resume',
-      credentialHash: RESUME_HASH,
-      expiresAtMs: null
-    })
+    provision()
     store.close()
     store = new HomeRelayCredentialStore(file)
     expect(store.admitResume({ presentedHash: RESUME_HASH, nowMs: 1000 })).toEqual({
-      relayHostId: 'host-1'
+      relayHostId: 'host-1',
+      credentialVersion: 1,
+      expiresAtMs: FAR_FUTURE,
+      ownerSub: OWNER
     })
   })
 
   it('refuses an expired resume credential and honors the boundary', () => {
-    store.provision({
-      relayHostId: 'host-1',
-      kind: 'resume',
-      credentialHash: RESUME_HASH,
-      expiresAtMs: 1000
-    })
+    provision({ expiresAtMs: 1000 })
     expect(store.admitResume({ presentedHash: RESUME_HASH, nowMs: 1000 })).toEqual({
-      relayHostId: 'host-1'
+      relayHostId: 'host-1',
+      credentialVersion: 1,
+      expiresAtMs: 1000,
+      ownerSub: OWNER
     })
     expect(store.admitResume({ presentedHash: RESUME_HASH, nowMs: 1001 })).toBeNull()
   })
 
+  it('refuses to provision a credential without an expiry', () => {
+    for (const kind of ['resume', 'invite'] as const) {
+      expect(() =>
+        store.provision({
+          relayHostId: 'host-1',
+          kind,
+          credentialHash: `${kind}-no-expiry`,
+          expiresAtMs: null as unknown as number,
+          ownerSub: OWNER
+        })
+      ).toThrow()
+    }
+  })
+
+  it('assigns credential versions per host as max plus one', () => {
+    provision({ credentialHash: 'h1' })
+    provision({ credentialHash: 'h2', kind: 'invite' })
+    provision({ credentialHash: 'h3' })
+    provision({ credentialHash: 'other', relayHostId: 'host-2' })
+    expect(store.admitResume({ presentedHash: 'h1', nowMs: 1 })?.credentialVersion).toBe(1)
+    expect(store.consumeInvite({ presentedHash: 'h2', nowMs: 1 })?.credentialVersion).toBe(2)
+    expect(store.admitResume({ presentedHash: 'h3', nowMs: 1 })?.credentialVersion).toBe(3)
+    expect(store.admitResume({ presentedHash: 'other', nowMs: 1 })?.credentialVersion).toBe(1)
+  })
+
   it('consumes an invite exactly once', () => {
-    store.provision({
-      relayHostId: 'host-1',
-      kind: 'invite',
-      credentialHash: INVITE_HASH,
-      expiresAtMs: null
-    })
+    provision({ kind: 'invite', credentialHash: INVITE_HASH })
     expect(store.consumeInvite({ presentedHash: INVITE_HASH, nowMs: 1 })).toEqual({
-      relayHostId: 'host-1'
+      relayHostId: 'host-1',
+      credentialVersion: 1,
+      expiresAtMs: FAR_FUTURE,
+      ownerSub: OWNER
     })
     expect(store.consumeInvite({ presentedHash: INVITE_HASH, nowMs: 2 })).toBeNull()
   })
 
   it('refuses an expired invite without consuming it', () => {
-    store.provision({
-      relayHostId: 'host-1',
-      kind: 'invite',
-      credentialHash: INVITE_HASH,
-      expiresAtMs: 10
-    })
+    provision({ kind: 'invite', credentialHash: INVITE_HASH, expiresAtMs: 10 })
     expect(store.consumeInvite({ presentedHash: INVITE_HASH, nowMs: 11 })).toBeNull()
   })
 
   it('refuses a hash presented under the wrong kind', () => {
-    store.provision({
-      relayHostId: 'host-1',
-      kind: 'invite',
-      credentialHash: INVITE_HASH,
-      expiresAtMs: null
-    })
-    store.provision({
-      relayHostId: 'host-1',
-      kind: 'resume',
-      credentialHash: RESUME_HASH,
-      expiresAtMs: null
-    })
+    provision({ kind: 'invite', credentialHash: INVITE_HASH })
+    provision()
     expect(store.admitResume({ presentedHash: INVITE_HASH, nowMs: 1 })).toBeNull()
     expect(store.consumeInvite({ presentedHash: RESUME_HASH, nowMs: 1 })).toBeNull()
   })
 
   it('refuses every credential of a host after revoke, and leaves other hosts alone', () => {
-    store.provision({
-      relayHostId: 'host-1',
-      kind: 'invite',
-      credentialHash: INVITE_HASH,
-      expiresAtMs: null
-    })
-    store.provision({
-      relayHostId: 'host-1',
-      kind: 'resume',
-      credentialHash: RESUME_HASH,
-      expiresAtMs: null
-    })
-    store.provision({
-      relayHostId: 'host-2',
-      kind: 'resume',
-      credentialHash: 'other-host-hash',
-      expiresAtMs: null
-    })
+    provision({ kind: 'invite', credentialHash: INVITE_HASH })
+    provision()
+    provision({ relayHostId: 'host-2', credentialHash: 'other-host-hash' })
     store.revoke('host-1')
     expect(store.admitResume({ presentedHash: RESUME_HASH, nowMs: 1 })).toBeNull()
     expect(store.consumeInvite({ presentedHash: INVITE_HASH, nowMs: 1 })).toBeNull()
     expect(store.admitResume({ presentedHash: 'other-host-hash', nowMs: 1 })).toEqual({
-      relayHostId: 'host-2'
+      relayHostId: 'host-2',
+      credentialVersion: 1,
+      expiresAtMs: FAR_FUTURE,
+      ownerSub: OWNER
     })
   })
 
   it('returns null for an unknown hash', () => {
     expect(store.admitResume({ presentedHash: 'nope', nowMs: 1 })).toBeNull()
     expect(store.consumeInvite({ presentedHash: 'nope', nowMs: 1 })).toBeNull()
+  })
+
+  describe('hasLiveHostCredential', () => {
+    it('is true for an unrevoked, unexpired resume credential, up to the boundary', () => {
+      provision({ expiresAtMs: 1000 })
+      expect(store.hasLiveHostCredential('host-1', 1000)).toBe(true)
+      expect(store.hasLiveHostCredential('host-1', 1001)).toBe(false)
+    })
+
+    it('is false for an unknown host, a revoked host, or a host with only an invite', () => {
+      expect(store.hasLiveHostCredential('host-1', 1)).toBe(false)
+      provision({ relayHostId: 'host-invite', kind: 'invite', credentialHash: INVITE_HASH })
+      expect(store.hasLiveHostCredential('host-invite', 1)).toBe(false)
+      provision()
+      store.revoke('host-1')
+      expect(store.hasLiveHostCredential('host-1', 1)).toBe(false)
+    })
   })
 })

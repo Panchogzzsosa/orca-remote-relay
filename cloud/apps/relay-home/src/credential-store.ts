@@ -2,7 +2,30 @@ import { DatabaseSync } from 'node:sqlite'
 
 export type HomeRelayCredentialKind = 'invite' | 'resume'
 
-type Binding = { relayHostId: string }
+export type HomeRelayCredentialBinding = {
+  relayHostId: string
+  credentialVersion: number
+  expiresAtMs: number
+  ownerSub: string
+}
+
+type BindingRow = {
+  relay_host_id: string
+  credential_version: number
+  expires_at_ms: number
+  owner_sub: string
+}
+
+const BINDING_COLUMNS = 'relay_host_id, credential_version, expires_at_ms, owner_sub'
+
+function toBinding(row: BindingRow): HomeRelayCredentialBinding {
+  return {
+    relayHostId: row.relay_host_id,
+    credentialVersion: Number(row.credential_version),
+    expiresAtMs: Number(row.expires_at_ms),
+    ownerSub: row.owner_sub
+  }
+}
 
 // Stores credential hashes only. Callers hash bearer text (sha256, base64url)
 // before calling; this store never sees or computes plaintext digests.
@@ -17,7 +40,9 @@ export class HomeRelayCredentialStore {
         credential_hash TEXT PRIMARY KEY,
         relay_host_id TEXT NOT NULL,
         kind TEXT NOT NULL CHECK (kind IN ('invite', 'resume')),
-        expires_at_ms INTEGER,
+        owner_sub TEXT NOT NULL,
+        credential_version INTEGER NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
         consumed INTEGER NOT NULL DEFAULT 0,
         revoked INTEGER NOT NULL DEFAULT 0
       );
@@ -25,47 +50,76 @@ export class HomeRelayCredentialStore {
     `)
   }
 
+  // The version is max+1 over every credential this host has ever had, so a newer
+  // credential always outranks an older one. One statement keeps it atomic.
   provision(args: {
     relayHostId: string
     kind: HomeRelayCredentialKind
     credentialHash: string
-    expiresAtMs: number | null
+    expiresAtMs: number
+    ownerSub: string
   }): void {
+    if (!Number.isSafeInteger(args.expiresAtMs) || args.expiresAtMs < 0) {
+      throw new Error('credential expiry must be a non-negative integer epoch ms')
+    }
+    if (args.ownerSub.length === 0) {
+      throw new Error('credential owner must be non-empty')
+    }
     this.db
       .prepare(
-        'INSERT INTO credentials (credential_hash, relay_host_id, kind, expires_at_ms) VALUES (?, ?, ?, ?)'
+        `INSERT INTO credentials
+           (credential_hash, relay_host_id, kind, owner_sub, credential_version, expires_at_ms)
+         SELECT ?, ?, ?, ?, COALESCE(MAX(credential_version), 0) + 1, ?
+         FROM credentials WHERE relay_host_id = ?`
       )
-      .run(args.credentialHash, args.relayHostId, args.kind, args.expiresAtMs)
+      .run(
+        args.credentialHash,
+        args.relayHostId,
+        args.kind,
+        args.ownerSub,
+        args.expiresAtMs,
+        args.relayHostId
+      )
   }
 
-  admitResume(args: { presentedHash: string; nowMs: number }): Binding | null {
+  admitResume(args: { presentedHash: string; nowMs: number }): HomeRelayCredentialBinding | null {
     const row = this.db
       .prepare(
-        `SELECT relay_host_id FROM credentials
-         WHERE credential_hash = ? AND kind = 'resume' AND revoked = 0
-           AND (expires_at_ms IS NULL OR expires_at_ms >= ?)`
+        `SELECT ${BINDING_COLUMNS} FROM credentials
+         WHERE credential_hash = ? AND kind = 'resume' AND revoked = 0 AND expires_at_ms >= ?`
       )
-      .get(args.presentedHash, args.nowMs) as { relay_host_id: string } | undefined
-    return row ? { relayHostId: row.relay_host_id } : null
+      .get(args.presentedHash, args.nowMs) as BindingRow | undefined
+    return row ? toBinding(row) : null
   }
 
   // Atomic: the UPDATE flips consumed only if still unconsumed, so concurrent
   // presenters cannot both succeed.
-  consumeInvite(args: { presentedHash: string; nowMs: number }): Binding | null {
+  consumeInvite(args: { presentedHash: string; nowMs: number }): HomeRelayCredentialBinding | null {
     const result = this.db
       .prepare(
         `UPDATE credentials SET consumed = 1
          WHERE credential_hash = ? AND kind = 'invite' AND consumed = 0 AND revoked = 0
-           AND (expires_at_ms IS NULL OR expires_at_ms >= ?)`
+           AND expires_at_ms >= ?`
       )
       .run(args.presentedHash, args.nowMs)
     if (Number(result.changes) !== 1) {
       return null
     }
     const row = this.db
-      .prepare('SELECT relay_host_id FROM credentials WHERE credential_hash = ?')
-      .get(args.presentedHash) as { relay_host_id: string }
-    return { relayHostId: row.relay_host_id }
+      .prepare(`SELECT ${BINDING_COLUMNS} FROM credentials WHERE credential_hash = ?`)
+      .get(args.presentedHash) as BindingRow
+    return toBinding(row)
+  }
+
+  hasLiveHostCredential(relayHostId: string, nowMs: number): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 AS live FROM credentials
+         WHERE relay_host_id = ? AND kind = 'resume' AND revoked = 0 AND expires_at_ms >= ?
+         LIMIT 1`
+      )
+      .get(relayHostId, nowMs)
+    return row !== undefined
   }
 
   revoke(relayHostId: string): void {
