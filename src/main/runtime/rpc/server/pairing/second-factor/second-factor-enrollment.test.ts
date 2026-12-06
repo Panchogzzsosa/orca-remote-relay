@@ -190,12 +190,17 @@ describe('SecondFactorEnrollment', () => {
   })
 
   it('a failed reset keeps the old enrollment revoked in this process', async () => {
-    const { enrollment, slot } = harness([SEED_A], { clearFails: true })
+    const { enrollment, slot, connections } = harness([SEED_A], { clearFails: true })
     await enrollment.enroll()
     expect((await enrollment.confirm(codeAt(SEED_A, NOW_MS))).ok).toBe(true)
+    const closed: [number, string][] = []
+    connections.register('device-1', {
+      close: (code: number, reason: string) => closed.push([code, reason])
+    })
 
     expect(await enrollment.reset()).toEqual({ ok: false, reason: 'reset-failed' })
     expect(existsSync(filePath)).toBe(true)
+    expect(closed).toEqual([[4001, 'second-factor-expired']])
     // The old seed's code must not lazy-load the record back from disk.
     expect((await slot.verify('device-1', codeAt(SEED_A, NOW_MS))).ok).toBe(false)
     expect(
@@ -207,6 +212,38 @@ describe('SecondFactorEnrollment', () => {
       )?.[0]
     ).toBe('second-factor-required')
     expect(enrollment.status()).toMatchObject({ enrolled: false, resetPending: true })
+  })
+
+  it('status reports unreadable while a lazy load fails, and ready once it succeeds', async () => {
+    const { enrollment, slot, store, setNow } = harness([SEED_A])
+    await enrollment.enroll()
+    expect((await enrollment.confirm(codeAt(SEED_A, NOW_MS))).ok).toBe(true)
+    const saved = await store.load()
+    // Reattaching empties the slot, so the next verify lazy-loads from disk.
+    slot.attachStore(store)
+    writeFileSync(filePath, 'not an enrollment')
+    expect(await slot.verify('device-1', codeAt(SEED_A, NOW_MS))).toEqual({
+      ok: false,
+      reason: 'unavailable'
+    })
+    expect(enrollment.status()).toEqual({
+      supported: true,
+      enrolled: false,
+      pendingEnrollment: false,
+      resetPending: false,
+      storage: 'unreadable'
+    })
+
+    await store.save(saved!)
+    setNow(NOW_MS + 30_000)
+    expect(await slot.verify('device-1', codeAt(SEED_A, NOW_MS + 30_000))).toEqual({ ok: true })
+    expect(enrollment.status()).toEqual({
+      supported: true,
+      enrolled: true,
+      pendingEnrollment: false,
+      resetPending: false,
+      storage: 'ready'
+    })
   })
 
   it('after a reset, a new confirm installs a record that verifies', async () => {

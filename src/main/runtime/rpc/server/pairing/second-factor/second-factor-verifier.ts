@@ -185,7 +185,13 @@ export class SecondFactorEnrollmentSlot {
       try {
         record = await store.load()
       } catch {
+        if (store === this.store) {
+          this.unreadable = true
+        }
         return answer({ ok: false, reason: 'unavailable' }, 'unavailable (enrollment unreadable)')
+      }
+      if (store === this.store) {
+        this.unreadable = false
       }
       if (!record || store !== this.store) {
         return answer({ ok: false, reason: 'unavailable' }, 'unavailable (not enrolled)')
