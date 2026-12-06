@@ -100,6 +100,7 @@ export class SecondFactorEnrollmentSlot {
       }
       // Read from disk, so the slot may hold it without running ahead.
       this.record = record
+      this.connections?.armMissingExpiries()
     }
     const nowMs = this.nowMs()
     if (isLocked(record.lockout, nowMs)) {

@@ -5,7 +5,7 @@ export const REVERIFY_MS = 30 * 24 * 60 * 60 * 1000
 /** The runtime socket's existing auth-failure code: the client redials, then the gate asks for a code. */
 export const RELAY_CONNECTION_CLOSE_CODE = 4001
 // Why: Node fires a longer setTimeout after 1 ms, so a 30-day wait is armed in capped legs.
-const MAX_TIMER_DELAY_MS = 2_147_483_647
+export const MAX_TIMER_DELAY_MS = 2_147_483_647
 
 export type ClosableRelaySocket = { close(code: number, reason: string): void }
 
@@ -68,6 +68,15 @@ export class RelayConnectionRegistry {
   noteVerified(deviceId: string): void {
     if (this.socketsOf(deviceId).length > 0) {
       this.armExpiry(deviceId)
+    }
+  }
+
+  /** The record just loaded: a device whose sockets registered before it has no timer yet. */
+  armMissingExpiries(): void {
+    for (const deviceId of new Set(Array.from(this.sockets.values(), (entry) => entry.deviceId))) {
+      if (!this.expiries.has(deviceId)) {
+        this.armExpiry(deviceId)
+      }
     }
   }
 

@@ -3,12 +3,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { EnrollmentRecord } from './second-factor-enrollment-store'
 import { REVERIFY_MS, trackRelaySocket } from './second-factor-gate'
 import { SecondFactorEnrollmentSlot, type EnrollmentRecordStore } from './second-factor-verifier'
-import { RELAY_CONNECTION_CLOSE_CODE, RelayConnectionRegistry } from './relay-connection-registry'
+import {
+  MAX_TIMER_DELAY_MS,
+  RELAY_CONNECTION_CLOSE_CODE,
+  RelayConnectionRegistry
+} from './relay-connection-registry'
 import { totpCodeAt } from './totp-code'
 
 const NOW_MS = 1_800_000_000_000
 const SEED = Buffer.from('12345678901234567890', 'ascii')
-const MAX_TIMER_DELAY_MS = 2_147_483_647
 const OWNER = {}
 
 function fakeSocket(events: string[] = []) {
@@ -112,7 +115,9 @@ describe('relay connection registry', () => {
     registry.register('later', later)
     registry.register('never', neverVerified)
 
-    vi.advanceTimersByTime(REVERIFY_MS - 1)
+    vi.advanceTimersToNextTimer()
+    expect(Date.now()).toBe(NOW_MS + MAX_TIMER_DELAY_MS)
+    vi.advanceTimersByTime(NOW_MS + REVERIFY_MS - 1 - Date.now())
     expect(expiring.close).not.toHaveBeenCalled()
     vi.advanceTimersByTime(1)
     expect(expiring.close).toHaveBeenCalledExactlyOnceWith(
@@ -143,6 +148,44 @@ describe('relay connection registry', () => {
     vi.advanceTimersByTime(120_000)
     expect(socket.close).not.toHaveBeenCalled()
     vi.advanceTimersByTime(reverifiedAt + REVERIFY_MS - Date.now() - 1)
+    expect(socket.close).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(socket.close).toHaveBeenCalledExactlyOnceWith(
+      RELAY_CONNECTION_CLOSE_CODE,
+      'second-factor-expired'
+    )
+  })
+
+  it('arms expiry for a socket that registered before the record loaded', async () => {
+    vi.useFakeTimers({ now: NOW_MS + 1000, toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { slot, registry } = enrolledHost({
+      'linux-1': { lastVerifiedMs: NOW_MS, lastAcceptedStep: 0 }
+    })
+    const socket = fakeSocket()
+    trackRelaySocket(relayDevice('linux-1'), relaySocketMeta(socket), OWNER, registry)
+    expect(slot.current()).toBeNull()
+
+    await slot.verify('linux-9', 'wrong-backup-code')
+    vi.advanceTimersByTime(NOW_MS + REVERIFY_MS - 1 - Date.now())
+    expect(socket.close).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(socket.close).toHaveBeenCalledExactlyOnceWith(
+      RELAY_CONNECTION_CLOSE_CODE,
+      'second-factor-expired'
+    )
+  })
+
+  it('arms expiry when a socket that never verified verifies over the connection', async () => {
+    vi.useFakeTimers({ now: NOW_MS, toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { slot, registry } = enrolledHost()
+    const socket = fakeSocket()
+    trackRelaySocket(relayDevice('linux-1'), relaySocketMeta(socket), OWNER, registry)
+
+    const verifiedAt = Date.now()
+    await expect(
+      slot.verify('linux-1', totpCodeAt(SEED, Math.floor(verifiedAt / 1000)))
+    ).resolves.toEqual({ ok: true })
+    vi.advanceTimersByTime(verifiedAt + REVERIFY_MS - 1 - Date.now())
     expect(socket.close).not.toHaveBeenCalled()
     vi.advanceTimersByTime(1)
     expect(socket.close).toHaveBeenCalledExactlyOnceWith(
