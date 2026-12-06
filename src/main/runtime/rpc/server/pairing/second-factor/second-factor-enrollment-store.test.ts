@@ -74,6 +74,15 @@ describe('SecondFactorEnrollmentStore', () => {
     await expect(make().load()).rejects.toThrow()
   })
 
+  it('clear removes a corrupt record without reading it, and is idempotent', async () => {
+    const store = make(failingDecrypt)
+    writeFileSync(filePath, 'not an enrollment')
+    await store.clear()
+    expect(await store.load()).toBeNull()
+    await store.clear()
+    expect(await store.load()).toBeNull()
+  })
+
   it('throws when the record shape is invalid', async () => {
     const { lockedUntilMs: _omit, ...badLockout } = record.lockout
     writeFileSync(filePath, encrypt(JSON.stringify({ ...record, lockout: badLockout })))

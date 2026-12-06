@@ -7,7 +7,11 @@ import type {
 import { isLocked, recordAttempt } from './totp-attempt-lockout'
 import { verifyTotpCode } from './totp-code'
 
-export type EnrollmentRecordStore = Pick<SecondFactorEnrollmentStore, 'load' | 'save'>
+export type EnrollmentRecordStore = Pick<SecondFactorEnrollmentStore, 'load' | 'save'> &
+  Partial<Pick<SecondFactorEnrollmentStore, 'clear'>>
+
+export type SlotLoadResult = 'enrolled' | 'not-enrolled' | 'unreadable' | 'unavailable'
+export type SlotInstallResult = 'installed' | 'already-enrolled' | 'unreadable' | 'unavailable'
 
 export type SecondFactorVerifyResult =
   | { ok: true }
@@ -62,7 +66,7 @@ export class SecondFactorEnrollmentSlot {
     return this.record
   }
 
-  /** Task 15 attaches the production store. Attaching (or detaching) clears the slot: default-deny. */
+  /** Desktop startup attaches the production store. Attaching (or detaching) clears the slot: default-deny. */
   attachStore(store: EnrollmentRecordStore | null): void {
     this.store = store
     this.record = null
@@ -70,9 +74,77 @@ export class SecondFactorEnrollmentSlot {
 
   verify(deviceId: string, code: string): Promise<SecondFactorVerifyResult> {
     // Why: the store is async, so unserialized attempts could both accept one code or lose a failure.
-    const attempt = this.queue.then(() => this.verifyNow(deviceId, code))
-    this.queue = attempt.catch(() => undefined)
-    return attempt
+    return this.enqueue(() => this.verifyNow(deviceId, code))
+  }
+
+  /** Startup (R15-11): fills the slot from disk. An unreadable file leaves it null, default deny. */
+  loadFromDisk(): Promise<SlotLoadResult> {
+    return this.enqueue(async () => {
+      const store = this.store
+      if (!store) {
+        return 'unavailable'
+      }
+      try {
+        const record = await store.load()
+        if (store === this.store) {
+          this.record = record
+          if (record) {
+            this.connections?.armMissingExpiries()
+          }
+        }
+        return record ? 'enrolled' : 'not-enrolled'
+      } catch {
+        // Never log the record or the file's contents.
+        this.log('[runtime] second-factor enrollment unreadable; remote access stays refused')
+        return 'unreadable'
+      }
+    })
+  }
+
+  /** Saves a newly confirmed enrollment, then sets the slot (R10-8). Never replaces one on disk. */
+  install(record: EnrollmentRecord): Promise<SlotInstallResult> {
+    return this.enqueue(async () => {
+      const store = this.store
+      if (!store) {
+        return 'unavailable'
+      }
+      let existing = this.record
+      if (!existing) {
+        try {
+          existing = await store.load()
+        } catch {
+          // Why: overwriting an unreadable file would destroy the only copy of a seed; reset first.
+          return 'unreadable'
+        }
+      }
+      if (existing) {
+        return 'already-enrolled'
+      }
+      await store.save(record)
+      if (store === this.store) {
+        this.record = record
+      }
+      return 'installed'
+    })
+  }
+
+  /** Removes the enrollment from disk and the slot. Throws when the file could not be removed. */
+  clear(): Promise<void> {
+    return this.enqueue(async () => {
+      // Why: an empty slot only denies, so it may run ahead of disk here.
+      this.record = null
+      const store = this.store
+      if (!store?.clear) {
+        throw new Error('No second-factor enrollment store to clear')
+      }
+      await store.clear()
+    })
+  }
+
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(operation)
+    this.queue = result.catch(() => undefined)
+    return result
   }
 
   /** D7: the lock is per enrollment, so every relay connection closes, after this reply is sent. */
@@ -201,7 +273,7 @@ export const relayConnections = new RelayConnectionRegistry({
   }
 })
 
-/** This host's one enrollment. Nothing attaches a store until Task 15, so relay calls stay refused. */
+/** This host's one enrollment. Until a store is attached and loaded, relay calls stay refused. */
 export const secondFactorEnrollment = new SecondFactorEnrollmentSlot({
   connections: relayConnections
 })

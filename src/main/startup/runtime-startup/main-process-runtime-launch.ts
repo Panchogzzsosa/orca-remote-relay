@@ -28,6 +28,7 @@ import { mainProcessState as state } from '../main-process-state'
 import { logStartupMilestone } from '../diagnostics/startup-diagnostics'
 import { scheduleAgentLaunchRecordWarmup } from '../agent-accounts/agent-launch-record-warmup'
 import { beginChatJournalStartup, chatJournalHostServing } from './chat-journal-startup'
+import { startSecondFactorEnrollment } from './second-factor-enrollment-startup'
 
 type RuntimeService = NonNullable<typeof state.core.runtime>
 
@@ -166,10 +167,14 @@ async function launchDesktopMode(
   if (!runtimeRpc) {
     throw new Error('runtime_rpc_unavailable')
   }
+  // R10-1: the slot loads from disk before the server accepts a relay socket; a failed load is default deny.
+  const secondFactorLoaded = startSecondFactorEnrollment(getCanonicalUserDataPath()).catch(() => {
+    console.error('[runtime] second-factor enrollment startup failed; remote access stays refused')
+  })
   // PTY spawn gates permit parallel window/RPC startup without racing daemon-provider adoption.
   const [win, runtimeRpcStartResult] = await Promise.all([
     Promise.resolve(desktopWindow ?? openMainWindow()),
-    shellPathReady
+    Promise.all([shellPathReady, secondFactorLoaded])
       .then(() => runtimeRpc.start())
       .then(
         () => ({ ok: true as const }),

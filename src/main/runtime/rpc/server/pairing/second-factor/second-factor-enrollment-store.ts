@@ -79,6 +79,12 @@ export class SecondFactorEnrollmentStore {
     await rename(tmpPath, this.filePath)
   }
 
+  /** Never reads the file, so a corrupt or undecryptable record can still be reset. */
+  async clear(): Promise<void> {
+    await rm(this.filePath, { force: true })
+    await rm(`${this.filePath}.tmp`, { force: true })
+  }
+
   async load(): Promise<EnrollmentRecord | null> {
     let cipher: Buffer
     try {
