@@ -22,7 +22,7 @@ import type { HomeRelayCredentialStore } from './credential-store.js'
 import { createDirectorRoutes } from './director.js'
 import { runHostControl } from './host-control.js'
 import { HostDataLegRegistry, type SetAttachTimer } from './host-data-leg.js'
-import { createIpLimiter } from './ingress-limits.js'
+import { createIpLimiter, DATA_LEG_MAX_PER_MINUTE } from './ingress-limits.js'
 import { HostSessionRegistry } from './host-session.js'
 import type { OrcaIdentity } from './orca-identity.js'
 import { createProvisioningRoutes } from './provisioning.js'
@@ -58,6 +58,8 @@ export function createHomeRelayServer(args: {
   const ingress = createIpLimiter({
     maxPerMinute: RELAY_ADMISSION_BUDGETS.maxPreAuthAttemptsPerSourcePerMinute
   })
+  // Host data legs count against their own budget (R5b-8).
+  const dataLegIngress = createIpLimiter({ maxPerMinute: DATA_LEG_MAX_PER_MINUTE })
   const sessions = args.sessions ?? new HostSessionRegistry()
   const dataLegs = new HostDataLegRegistry(args.setAttachTimer)
   const app = new Hono()
@@ -100,13 +102,15 @@ export function createHomeRelayServer(args: {
 
   server.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => {
     // First, so a flood cannot force JWKS fetches or store reads. An unknown peer
-    // address is refused. Behind a proxy every client shares its address.
+    // address is refused. Behind a proxy every client shares its address. Only the path
+    // is read before this, to pick the data-leg limiter or the pre-auth one.
     const ip = request.socket.remoteAddress
-    if (ip === undefined || !ingress.allow(ip, now())) {
+    const url = new URL(request.url ?? '/', 'http://relay.invalid')
+    const limiter = url.pathname.startsWith(HOST_DATA_PREFIX) ? dataLegIngress : ingress
+    if (ip === undefined || !limiter.allow(ip, now())) {
       rejectUpgrade(socket, 429, 'Too Many Requests')
       return
     }
-    const url = new URL(request.url ?? '/', 'http://relay.invalid')
     if (url.search) {
       rejectUpgrade(socket, 400, 'Bad Request')
       return

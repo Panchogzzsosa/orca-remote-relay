@@ -1,5 +1,9 @@
 export const INGRESS_WINDOW_MS = 60_000
 export const INGRESS_MAX_KEYS = 10_000
+// Host data-leg upgrades per IP per minute (ruling R5b-8). The host dials one data leg
+// per client connection from one address, so reconnect churn would exhaust the 30/min
+// pre-auth budget; data legs get their own, larger limiter and stay rate-bounded.
+export const DATA_LEG_MAX_PER_MINUTE = 300
 
 export type IpLimiter = {
   // Records an attempt for this key and says whether it is within the limit.

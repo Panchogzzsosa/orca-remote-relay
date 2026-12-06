@@ -101,6 +101,8 @@ function admit(
     return
   }
   const session = deps.sessions.get(relayHostId)!
+  // R5b-9: the lease is fixed at admission and carried into the ok hello at attach.
+  const hello = okHello(admission, deps.now())
   const gate = gateClientFrames(socket, leadingRelayAuthPending, () => {
     deps.log(
       `relay-home: client-protocol-violation relayHostId=${relayHostId} kind=${admission.kind}`
@@ -124,7 +126,7 @@ function admit(
         closeControlSocket(dataLeg, RELAY_CLOSE_CODE.PEER_DROPPED, 'client left')
       )
       // C3: the ok hello goes out only now, once the host data leg is attached.
-      sendTypedFrame(socket, 'relay-hello', okHello(admission, deps.now()))
+      sendTypedFrame(socket, 'relay-hello', hello)
       deps.log(`relay-home: client-attached relayHostId=${relayHostId} kind=${admission.kind}`)
     },
     onExpire: () =>

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { RELAY_ADMISSION_BUDGETS } from '@orca-cloud/relay-contract/admission-budgets'
+import { ASSIGNMENT_LIMITS } from '@orca-cloud/relay-contract/assignment-invariants'
 import {
   RELAY_CLOSE_CODE,
   RELAY_PHONE_CLOSE_REASON
@@ -31,6 +32,7 @@ import { RELAY_HOME_ASSIGNMENT_EPOCH } from './assignment-epoch.js'
 import type { HomeRelayConfig } from './config.js'
 import { HomeRelayCredentialStore } from './credential-store.js'
 import { HostSessionRegistry } from './host-session.js'
+import { DATA_LEG_MAX_PER_MINUTE } from './ingress-limits.js'
 import { OrcaIdentityError, type OrcaIdentity } from './orca-identity.js'
 import { createHomeRelayServer, type HomeRelayServer } from './server.js'
 
@@ -933,6 +935,23 @@ describe('home relay server', () => {
         })
       })
 
+      it('carries the admission-time lease into the ok hello (R5b-9)', async () => {
+        const before = Date.now()
+        const { keys, host, client } = await admitted()
+        const admittedBy = Date.now()
+        // Attach 5 s later on the relay clock: the lease must not move with it.
+        clockOffsetMs = 5_000
+        await attachFor(host, keys.relayHostId)
+        const hello = RelayHelloSchema.parse(strip(await client.frame(0), 'relay-hello'))
+        if (!hello.ok) throw new Error('expected an ok hello')
+        expect(hello.leaseExpiresAt).toBeGreaterThanOrEqual(
+          before + ASSIGNMENT_LIMITS.activityLeaseMs
+        )
+        expect(hello.leaseExpiresAt).toBeLessThanOrEqual(
+          admittedBy + ASSIGNMENT_LIMITS.activityLeaseMs
+        )
+      })
+
       it('closes a client whose data leg never attaches: ok:false 4404, then close attach-timeout', async () => {
         const { client, opened, generation } = await admitted()
         const timer = attachTimers.at(-1)!
@@ -1120,6 +1139,74 @@ describe('home relay server', () => {
 })
 
 describe('home relay ingress limit', () => {
+  async function withServer(run: (port: number) => Promise<void>): Promise<void> {
+    const dir = mkdtempSync(join(tmpdir(), 'relay-home-ingress-'))
+    const store = new HomeRelayCredentialStore(join(dir, 'relay.sqlite'))
+    const server = createHomeRelayServer({
+      config: {
+        port: 0,
+        publicOrigin: ORIGIN,
+        dataFile: join(dir, 'relay.sqlite'),
+        orcaIssuer: 'https://orca.example.com',
+        orcaJwksUrl: 'https://orca.example.com/.well-known/jwks.json',
+        orcaAudience: 'orca-home-relay'
+      },
+      store,
+      verifyIdentity: async () => {
+        throw new OrcaIdentityError()
+      },
+      log: () => {}
+    })
+    await server.listen()
+    try {
+      await run(server.port())
+    } finally {
+      await server.close()
+      store.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  async function upgradeStatus(port: number, path: string): Promise<number | null> {
+    const peer = new Peer(new WebSocket(`ws://127.0.0.1:${port}${path}`))
+    await peer.close()
+    return peer.upgradeStatus
+  }
+
+  it('gives data legs their own 300 per minute budget, apart from client upgrades (R5b-8)', async () => {
+    expect(DATA_LEG_MAX_PER_MINUTE).toBe(300)
+    await withServer(async (port) => {
+      const unknownLeg = `/v1/host/data/${randomBytes(16).toString('base64url')}`
+      // Past the 30/min pre-auth budget, data legs are still judged on their ticket.
+      for (let i = 0; i < DATA_LEG_MAX_PER_MINUTE; i++) {
+        expect(await upgradeStatus(port, unknownLeg)).toBe(401)
+      }
+      expect(await upgradeStatus(port, unknownLeg)).toBe(429)
+      // Data-leg dials spent none of the client budget: 30 more, then 429.
+      const limit = RELAY_ADMISSION_BUDGETS.maxPreAuthAttemptsPerSourcePerMinute
+      for (let i = 0; i < limit; i++) {
+        expect(await upgradeStatus(port, '/v1/connect/abc')).toBe(400)
+      }
+      expect(await upgradeStatus(port, '/v1/connect/abc')).toBe(429)
+      // And client upgrades spent none of what is left of the data-leg window.
+      expect(await upgradeStatus(port, unknownLeg)).toBe(429)
+    })
+  }, 30_000)
+
+  it('keeps refusing the 31st client upgrade from one IP after data-leg dials', async () => {
+    await withServer(async (port) => {
+      const unknownLeg = `/v1/host/data/${randomBytes(16).toString('base64url')}`
+      for (let i = 0; i < 31; i++) {
+        expect(await upgradeStatus(port, unknownLeg)).toBe(401)
+      }
+      const limit = RELAY_ADMISSION_BUDGETS.maxPreAuthAttemptsPerSourcePerMinute
+      for (let i = 0; i < limit; i++) {
+        expect(await upgradeStatus(port, '/v1/connect/abc')).toBe(400)
+      }
+      expect(await upgradeStatus(port, '/v1/connect/abc')).toBe(429)
+    })
+  })
+
   it('refuses the 31st upgrade from one IP in a minute with 429, before identity verification', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'relay-home-ingress-'))
     const store = new HomeRelayCredentialStore(join(dir, 'relay.sqlite'))
