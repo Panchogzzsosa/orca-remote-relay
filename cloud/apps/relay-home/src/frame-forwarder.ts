@@ -166,11 +166,7 @@ export function forwardFrame(args: {
     link.inFlightFrames -= 1
     maybeResume(link, from, peer)
   })
-  // The pause runs right after each send, before the next frame's cap checks, so the
-  // source is always paused before the frame cap can trip (R5c-5). The overhead alone
-  // reaches high water at the frame cap (4,096 x 64 = 256 KiB). The second test pauses
-  // at the cap even when bufferedAmount is 0, so the order does not hang on the
-  // marks lining up.
+  // The frame-count test pauses at the frame cap even when bufferedAmount is 0 (R5c-5).
   if (
     !link.paused &&
     (queuedCharge(link, peer) > RELAY_ADMISSION_BUDGETS.spliceHighWaterBytes ||

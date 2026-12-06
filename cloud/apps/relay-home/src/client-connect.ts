@@ -116,11 +116,7 @@ function admit(
   // admits.
   const admitted = deps.sessions.admitClient(relayHostId, socket)
   if (admitted !== 'admitted') {
-    const code =
-      admitted === 'limit-exceeded'
-        ? RELAY_CLOSE_CODE.LIMIT_EXCEEDED
-        : RELAY_CLOSE_CODE.HOST_OFFLINE
-    reject(socket, relayHostId, code, admission.kind, deps)
+    reject(socket, relayHostId, RELAY_CLOSE_CODE.HOST_OFFLINE, admission.kind, deps)
     return
   }
   const session = deps.sessions.get(relayHostId)!

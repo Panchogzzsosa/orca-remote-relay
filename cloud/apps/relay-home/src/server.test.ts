@@ -1437,6 +1437,22 @@ describe('home relay server', () => {
           await expectFlowing(client, leg, 'beside-pending')
         })
 
+        it('still closes a pending client on a control close, next to a spliced one (R5b-2)', async () => {
+          const { keys, host, client } = await admitted()
+          const leg = await attachFor(host, keys.relayHostId)
+          expect(strip(await client.frame(0), 'relay-hello').ok).toBe(true)
+          const pending = await addClient(
+            keys,
+            host,
+            provisionClient(keys.relayHostId, 'resume'),
+            false
+          )
+          host.socket.close()
+          await host.close()
+          expect((await pending.client.close()).code).toBe(RELAY_CLOSE_CODE.PEER_DROPPED)
+          await expectFlowing(client, leg, 'beside-pending-close')
+        })
+
         it('refuses the ninth client of a host with 4429, spliced or pending; a freed slot is reused (R5d-1)', async () => {
           const keys = await liveHost()
           const host = hostPeers.get(keys.relayHostId)!

@@ -22,7 +22,7 @@ type HostClients = {
   spliced: Set<WebSocket>
 }
 
-export type AdmitClientResult = 'admitted' | 'host-offline' | 'limit-exceeded'
+export type AdmitClientResult = 'admitted' | 'host-offline'
 
 // One live session per relayHostId. A new proven hello replaces the old socket.
 export class HostSessionRegistry {
@@ -119,14 +119,12 @@ export class HostSessionRegistry {
     return this.clientCount(relayHostId) < RELAY_PROTOCOL_LIMITS.maxConnectionsPerHost
   }
 
-  // Records a client as pending on the live control, or refuses it.
+  // Records a client as pending on the live control, or refuses it. The caller has
+  // already checked hasClientSlot in the same synchronous turn.
   admitClient(relayHostId: string, client: WebSocket): AdmitClientResult {
     const session = this.sessions.get(relayHostId)
     if (!session || !this.isLive(relayHostId)) {
       return 'host-offline'
-    }
-    if (!this.hasClientSlot(relayHostId)) {
-      return 'limit-exceeded'
     }
     let hostClients = this.clients.get(relayHostId)
     if (!hostClients) {
