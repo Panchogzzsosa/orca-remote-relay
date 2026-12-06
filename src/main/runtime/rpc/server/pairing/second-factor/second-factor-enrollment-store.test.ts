@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -11,11 +11,7 @@ import {
 const KEY = 0x5a
 const encrypt = (plain: string): Buffer =>
   Buffer.from(Buffer.from(plain, 'utf8').map((b) => b ^ KEY))
-const decrypt = (cipher: Buffer): string => {
-  const plain = Buffer.from(cipher.map((b) => b ^ KEY)).toString('utf8')
-  JSON.parse(plain) // mimic a real codec rejecting garbage
-  return plain
-}
+const decrypt = (cipher: Buffer): string => Buffer.from(cipher.map((b) => b ^ KEY)).toString('utf8')
 const failingDecrypt = (): string => {
   throw new Error('decrypt failed')
 }
@@ -36,30 +32,51 @@ describe('SecondFactorEnrollmentStore', () => {
   })
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
-  it('round-trips a record and writes it with mode 0600', () => {
-    const store = new SecondFactorEnrollmentStore({ filePath, encrypt, decrypt })
-    store.save(record)
-    expect(store.load()).toEqual(record)
+  const make = (d = decrypt) => new SecondFactorEnrollmentStore({ filePath, encrypt, decrypt: d })
+
+  it('round-trips a record and writes it with mode 0600', async () => {
+    const store = make()
+    await store.save(record)
+    expect(await store.load()).toEqual(record)
     if (process.platform !== 'win32') {
       expect(statSync(filePath).mode & 0o777).toBe(0o600)
     }
   })
 
-  it('never writes the seed in plaintext', () => {
-    new SecondFactorEnrollmentStore({ filePath, encrypt, decrypt }).save(record)
-    expect(readFileSync(filePath).includes(Buffer.from(record.seedBase32))).toBe(false)
+  it('writes exactly the encrypt output and never the seed in plaintext', async () => {
+    await make().save(record)
+    const bytes = readFileSync(filePath)
+    expect(bytes.equals(encrypt(JSON.stringify(record)))).toBe(true)
+    expect(bytes.includes(Buffer.from(record.seedBase32))).toBe(false)
   })
 
-  it('returns null only when the file is absent', () => {
-    expect(new SecondFactorEnrollmentStore({ filePath, encrypt, decrypt }).load()).toBeNull()
+  it('applies 0600 even when a loose leftover tmp file exists', async () => {
+    writeFileSync(`${filePath}.tmp`, 'stale', { mode: 0o644 })
+    await make().save(record)
+    if (process.platform !== 'win32') {
+      expect(statSync(filePath).mode & 0o777).toBe(0o600)
+    }
   })
 
-  it('throws when an existing file fails to decrypt or parse', () => {
-    new SecondFactorEnrollmentStore({ filePath, encrypt, decrypt }).save(record)
-    expect(() =>
-      new SecondFactorEnrollmentStore({ filePath, encrypt, decrypt: failingDecrypt }).load()
-    ).toThrow()
+  it('returns null only when the file is absent', async () => {
+    expect(await make().load()).toBeNull()
+  })
+
+  it('throws on non-ENOENT read errors', async () => {
+    mkdirSync(filePath)
+    await expect(make().load()).rejects.toThrow()
+  })
+
+  it('throws when an existing file fails to decrypt or parse', async () => {
+    await make().save(record)
+    await expect(make(failingDecrypt).load()).rejects.toThrow()
     writeFileSync(filePath, encrypt('not json'))
-    expect(() => new SecondFactorEnrollmentStore({ filePath, encrypt, decrypt }).load()).toThrow()
+    await expect(make().load()).rejects.toThrow()
+  })
+
+  it('throws when the record shape is invalid', async () => {
+    const { lockedUntilMs: _omit, ...badLockout } = record.lockout
+    writeFileSync(filePath, encrypt(JSON.stringify({ ...record, lockout: badLockout })))
+    await expect(make().load()).rejects.toThrow()
   })
 })
