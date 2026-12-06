@@ -9,6 +9,8 @@ const RESUME_BEARER = 'test-resume-bearer'
 const RESUME_HASH = 'y3D1MLF3XPIabbHlTNoawn77wcv7ITziloucyWLxtNE'
 const INVITE_HASH = 'invite-hash-literal-0001'
 const OWNER = 'user-sub-1'
+const DEVICE = 'relay-device-1'
+const HOST_HASH = 'host-hash-literal-0001'
 const FAR_FUTURE = 10_000_000
 
 describe('HomeRelayCredentialStore', () => {
@@ -32,7 +34,21 @@ describe('HomeRelayCredentialStore', () => {
     store.provision({
       relayHostId: 'host-1',
       kind: 'resume',
+      relayDeviceId: DEVICE,
       credentialHash: RESUME_HASH,
+      expiresAtMs: FAR_FUTURE,
+      ownerSub: OWNER,
+      ...overrides
+    } as Parameters<HomeRelayCredentialStore['provision']>[0])
+  }
+
+  // The host's own credential: kind host, no relay device.
+  function provisionHost(overrides: { relayHostId?: string; expiresAtMs?: number; ownerSub?: string } = {}): void {
+    store.provision({
+      relayHostId: 'host-1',
+      kind: 'host',
+      relayDeviceId: null,
+      credentialHash: HOST_HASH,
       expiresAtMs: FAR_FUTURE,
       ownerSub: OWNER,
       ...overrides
@@ -61,7 +77,8 @@ describe('HomeRelayCredentialStore', () => {
       relayHostId: 'host-1',
       credentialVersion: 1,
       expiresAtMs: FAR_FUTURE,
-      ownerSub: OWNER
+      ownerSub: OWNER,
+      relayDeviceId: DEVICE
     })
   })
 
@@ -71,7 +88,8 @@ describe('HomeRelayCredentialStore', () => {
       relayHostId: 'host-1',
       credentialVersion: 1,
       expiresAtMs: 1000,
-      ownerSub: OWNER
+      ownerSub: OWNER,
+      relayDeviceId: DEVICE
     })
     expect(store.admitResume({ presentedHash: RESUME_HASH, nowMs: 1001 })).toBeNull()
   })
@@ -82,6 +100,7 @@ describe('HomeRelayCredentialStore', () => {
         store.provision({
           relayHostId: 'host-1',
           kind,
+          relayDeviceId: DEVICE,
           credentialHash: `${kind}-no-expiry`,
           expiresAtMs: null as unknown as number,
           ownerSub: OWNER
@@ -105,6 +124,7 @@ describe('HomeRelayCredentialStore', () => {
     const base = {
       relayHostId: 'host-1',
       kind: 'resume' as const,
+      relayDeviceId: DEVICE,
       expiresAtMs: FAR_FUTURE,
       ownerSub: OWNER
     }
@@ -119,7 +139,8 @@ describe('HomeRelayCredentialStore', () => {
       relayHostId: 'host-1',
       credentialVersion: 1,
       expiresAtMs: FAR_FUTURE,
-      ownerSub: OWNER
+      ownerSub: OWNER,
+      relayDeviceId: DEVICE
     })
     expect(consume(INVITE_HASH, 2)).toBeNull()
   })
@@ -157,7 +178,8 @@ describe('HomeRelayCredentialStore', () => {
         relayHostId: 'host-1',
         credentialVersion: 1,
         expiresAtMs: 10,
-        ownerSub: OWNER
+        ownerSub: OWNER,
+        relayDeviceId: DEVICE
       })
       expect(store.findLiveInvite(INVITE_HASH, 'host-1', 10)).toEqual(found)
       expect(consume(INVITE_HASH, 10)).not.toBeNull()
@@ -200,7 +222,8 @@ describe('HomeRelayCredentialStore', () => {
       relayHostId: 'host-2',
       credentialVersion: 1,
       expiresAtMs: FAR_FUTURE,
-      ownerSub: OWNER
+      ownerSub: OWNER,
+      relayDeviceId: DEVICE
     })
   })
 
@@ -210,24 +233,63 @@ describe('HomeRelayCredentialStore', () => {
   })
 
   describe('hasLiveHostCredential', () => {
-    it('is true for an unrevoked, unexpired resume credential, up to the boundary', () => {
-      provision({ expiresAtMs: 1000 })
+    it('is true for an unrevoked, unexpired host credential, up to the boundary', () => {
+      provisionHost({ expiresAtMs: 1000 })
       expect(store.hasLiveHostCredential('host-1', OWNER, 1000)).toBe(true)
       expect(store.hasLiveHostCredential('host-1', OWNER, 1001)).toBe(false)
     })
 
     it('is false when the credential belongs to another owner', () => {
-      provision()
+      provisionHost()
       expect(store.hasLiveHostCredential('host-1', 'someone-else', 1)).toBe(false)
       expect(store.hasLiveHostCredential('host-1', OWNER, 1)).toBe(true)
     })
 
-    it('is false for an unknown host, a revoked host, or a host with only an invite', () => {
+    it('is false for an unknown host, a revoked host, or a host with only client credentials', () => {
       expect(store.hasLiveHostCredential('host-1', OWNER, 1)).toBe(false)
       provision({ relayHostId: 'host-invite', kind: 'invite', credentialHash: INVITE_HASH })
       expect(store.hasLiveHostCredential('host-invite', OWNER, 1)).toBe(false)
-      provision()
+      provision({ relayHostId: 'host-resume', credentialHash: 'client-resume' })
+      expect(store.hasLiveHostCredential('host-resume', OWNER, 1)).toBe(false)
+      provisionHost()
       store.revoke('host-1')
+      expect(store.hasLiveHostCredential('host-1', OWNER, 1)).toBe(false)
+    })
+  })
+
+  describe('relay device binding', () => {
+    it('never admits a host credential as a client resume or invite', () => {
+      provisionHost()
+      expect(store.admitResume({ presentedHash: HOST_HASH, nowMs: 1 })).toBeNull()
+      expect(consume(HOST_HASH, 1)).toBeNull()
+      expect(store.findLiveInvite(HOST_HASH, 'host-1', 1)).toBeNull()
+    })
+
+    it('returns the relay device of the admitted resume and invite rows', () => {
+      provision({ relayDeviceId: 'device-resume' })
+      provision({ kind: 'invite', credentialHash: INVITE_HASH, relayDeviceId: 'device-invite' })
+      expect(store.admitResume({ presentedHash: RESUME_HASH, nowMs: 1 })?.relayDeviceId).toBe(
+        'device-resume'
+      )
+      expect(consume(INVITE_HASH, 1)?.relayDeviceId).toBe('device-invite')
+    })
+
+    it('refuses a client credential without a device and a host credential with one', () => {
+      expect(() => provision({ relayDeviceId: null })).toThrow()
+      expect(() =>
+        provision({ kind: 'invite', credentialHash: INVITE_HASH, relayDeviceId: null })
+      ).toThrow()
+      expect(() =>
+        store.provision({
+          relayHostId: 'host-1',
+          kind: 'host',
+          relayDeviceId: DEVICE,
+          credentialHash: HOST_HASH,
+          expiresAtMs: FAR_FUTURE,
+          ownerSub: OWNER
+        } as unknown as Parameters<HomeRelayCredentialStore['provision']>[0])
+      ).toThrow()
+      expect(store.admitResume({ presentedHash: RESUME_HASH, nowMs: 1 })).toBeNull()
       expect(store.hasLiveHostCredential('host-1', OWNER, 1)).toBe(false)
     })
   })

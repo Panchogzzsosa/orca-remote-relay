@@ -204,14 +204,18 @@ describe('home relay server', () => {
     return peer
   }
 
-  function provisionHost(keys: HostKeys, ownerSub = IDENTITY.userId): void {
+  // Returns the host credential's bearer so a test can present it where it must fail.
+  function provisionHost(keys: HostKeys, ownerSub = IDENTITY.userId): string {
+    const bearer = newBearer()
     store.provision({
       relayHostId: keys.relayHostId,
-      kind: 'resume',
-      credentialHash: hashBearer(newBearer()),
+      kind: 'host',
+      relayDeviceId: null,
+      credentialHash: hashBearer(bearer),
       expiresAtMs: Date.now() + DAY_MS,
       ownerSub
     })
+    return bearer
   }
 
   function hostHello(keys: HostKeys, extra: Record<string, unknown> = {}): string {
@@ -266,9 +270,10 @@ describe('home relay server', () => {
     try {
       db.prepare(
         `INSERT INTO credentials
-           (credential_hash, relay_host_id, kind, owner_sub, credential_version, expires_at_ms)
-         VALUES (?, ?, ?, ?, 99, ?)`
-      ).run(hashBearer(bearer), relayHostId, kind, ownerSub, Date.now() + DAY_MS)
+           (credential_hash, relay_host_id, kind, owner_sub, credential_version, expires_at_ms,
+            relay_device_id)
+         VALUES (?, ?, ?, ?, 99, ?, ?)`
+      ).run(hashBearer(bearer), relayHostId, kind, ownerSub, Date.now() + DAY_MS, 'relay-device-1')
     } finally {
       db.close()
     }
@@ -543,6 +548,7 @@ describe('home relay server', () => {
       store.provision({
         relayHostId,
         kind,
+        relayDeviceId: 'relay-device-1',
         credentialHash: hashBearer(bearer),
         expiresAtMs,
         ownerSub: IDENTITY.userId
@@ -598,6 +604,20 @@ describe('home relay server', () => {
       const keys = await liveHost()
       provisionClient(keys.relayHostId, 'resume')
       const client = await dialClient(keys.relayHostId, newBearer())
+      expect(strip(await client.frame(0), 'relay-hello')).toEqual({
+        ok: false,
+        code: RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL
+      })
+      expect((await client.close()).code).toBe(RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL)
+      expect(sessions.clientCount(keys.relayHostId)).toBe(0)
+    })
+
+    it('refuses the host credential presented as a client bearer', async () => {
+      const keys = newHostKeys()
+      const hostBearer = provisionHost(keys)
+      const host = await connectHost(keys)
+      await host.frame(1)
+      const client = await dialClient(keys.relayHostId, hostBearer)
       expect(strip(await client.frame(0), 'relay-hello')).toEqual({
         ok: false,
         code: RELAY_CLOSE_CODE.BAD_OUTER_CREDENTIAL
@@ -729,6 +749,7 @@ describe('home relay server', () => {
     store.provision({
       relayHostId: keys.relayHostId,
       kind: 'resume',
+      relayDeviceId: 'relay-device-1',
       credentialHash: hashBearer(bearer),
       expiresAtMs: Date.now() + DAY_MS,
       ownerSub: IDENTITY.userId

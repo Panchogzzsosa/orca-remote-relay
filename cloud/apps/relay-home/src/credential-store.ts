@@ -1,12 +1,17 @@
 import { DatabaseSync } from 'node:sqlite'
 
-export type HomeRelayCredentialKind = 'invite' | 'resume'
+// host: the Mac's own credential for its control socket; it carries no relay device.
+// invite and resume: client credentials, each bound to the relay device the Mac paired.
+export type HomeRelayCredentialKind = 'host' | 'invite' | 'resume'
 
+// A client credential the store admitted. Only invite and resume rows are ever
+// returned, so the relay device is always present.
 export type HomeRelayCredentialBinding = {
   relayHostId: string
   credentialVersion: number
   expiresAtMs: number
   ownerSub: string
+  relayDeviceId: string
 }
 
 type BindingRow = {
@@ -14,20 +19,23 @@ type BindingRow = {
   credential_version: number
   expires_at_ms: number
   owner_sub: string
+  relay_device_id: string
 }
 
 // provision throws exactly this message when a host already belongs to another owner;
 // the provisioning route maps it to 409.
 export const RELAY_HOST_OWNER_CONFLICT_MESSAGE = 'relay host already belongs to another owner'
 
-const BINDING_COLUMNS = 'relay_host_id, credential_version, expires_at_ms, owner_sub'
+const BINDING_COLUMNS =
+  'relay_host_id, credential_version, expires_at_ms, owner_sub, relay_device_id'
 
 function toBinding(row: BindingRow): HomeRelayCredentialBinding {
   return {
     relayHostId: row.relay_host_id,
     credentialVersion: Number(row.credential_version),
     expiresAtMs: Number(row.expires_at_ms),
-    ownerSub: row.owner_sub
+    ownerSub: row.owner_sub,
+    relayDeviceId: row.relay_device_id
   }
 }
 
@@ -43,12 +51,15 @@ export class HomeRelayCredentialStore {
       CREATE TABLE IF NOT EXISTS credentials (
         credential_hash TEXT PRIMARY KEY,
         relay_host_id TEXT NOT NULL,
-        kind TEXT NOT NULL CHECK (kind IN ('invite', 'resume')),
+        kind TEXT NOT NULL CHECK (kind IN ('host', 'invite', 'resume')),
         owner_sub TEXT NOT NULL,
+        relay_device_id TEXT,
         credential_version INTEGER NOT NULL,
         expires_at_ms INTEGER NOT NULL,
         consumed INTEGER NOT NULL DEFAULT 0,
-        revoked INTEGER NOT NULL DEFAULT 0
+        revoked INTEGER NOT NULL DEFAULT 0,
+        -- A host row has no relay device; every client row has one.
+        CHECK ((kind = 'host') = (relay_device_id IS NULL))
       );
       CREATE INDEX IF NOT EXISTS credentials_relay_host_id ON credentials (relay_host_id);
     `)
@@ -60,10 +71,15 @@ export class HomeRelayCredentialStore {
   provision(args: {
     relayHostId: string
     kind: HomeRelayCredentialKind
+    // null for a host credential; the paired relay device for invite and resume.
+    relayDeviceId: string | null
     credentialHash: string
     expiresAtMs: number
     ownerSub: string
   }): number {
+    if ((args.kind === 'host') !== (args.relayDeviceId === null)) {
+      throw new Error('only client credentials carry a relay device, and they must')
+    }
     if (!Number.isSafeInteger(args.expiresAtMs) || args.expiresAtMs < 0) {
       throw new Error('credential expiry must be a non-negative integer epoch ms')
     }
@@ -82,8 +98,9 @@ export class HomeRelayCredentialStore {
     const inserted = this.db
       .prepare(
         `INSERT INTO credentials
-           (credential_hash, relay_host_id, kind, owner_sub, credential_version, expires_at_ms)
-         SELECT ?, ?, ?, ?, COALESCE(MAX(credential_version), 0) + 1, ?
+           (credential_hash, relay_host_id, kind, owner_sub, relay_device_id, credential_version,
+            expires_at_ms)
+         SELECT ?, ?, ?, ?, ?, COALESCE(MAX(credential_version), 0) + 1, ?
          FROM credentials WHERE relay_host_id = ?
          RETURNING credential_version`
       )
@@ -92,6 +109,7 @@ export class HomeRelayCredentialStore {
         args.relayHostId,
         args.kind,
         args.ownerSub,
+        args.relayDeviceId,
         args.expiresAtMs,
         args.relayHostId
       ) as { credential_version: number | bigint }
@@ -155,7 +173,7 @@ export class HomeRelayCredentialStore {
     const row = this.db
       .prepare(
         `SELECT 1 AS live FROM credentials
-         WHERE relay_host_id = ? AND owner_sub = ? AND kind = 'resume' AND revoked = 0
+         WHERE relay_host_id = ? AND owner_sub = ? AND kind = 'host' AND revoked = 0
            AND expires_at_ms >= ?
          LIMIT 1`
       )

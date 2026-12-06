@@ -1,5 +1,5 @@
 import { RELAY_PROTOCOL_LIMITS } from '@orca-cloud/relay-contract/protocol-limits'
-import { RelayHostIdSchema } from '@orca-cloud/relay-contract'
+import { OpaqueIdSchema, RelayHostIdSchema } from '@orca-cloud/relay-contract'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { createMiddleware } from 'hono/factory'
@@ -15,18 +15,31 @@ const INVITE_MAX_LIFETIME_MS = 10 * 60 * 1000
 const RESUME_MAX_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000
 
 // No owner field: the owner comes only from the verified token. zod drops unknown keys,
-// so an ownerSub in the body is never read.
-const ProvisionRequestSchema = z.object({
+// so an ownerSub in the body is never read. A host credential carries no relay device;
+// a client credential (invite or resume) must name the relay device the Mac paired.
+const ProvisionFieldsSchema = {
   relayHostId: RelayHostIdSchema,
-  kind: z.enum(['invite', 'resume']),
   // sha256 base64url without padding. Refuses a plaintext bearer by shape.
   credentialHash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   expiresAtMs: z.number().int()
-})
+}
+const ProvisionRequestSchema = z.union([
+  z.object({
+    ...ProvisionFieldsSchema,
+    kind: z.literal('host'),
+    // Absent only: the key with any value, null included, is refused.
+    relayDeviceId: z.never().optional()
+  }),
+  z.object({
+    ...ProvisionFieldsSchema,
+    kind: z.enum(['invite', 'resume']),
+    relayDeviceId: OpaqueIdSchema
+  })
+])
 
 type Env = { Variables: { identity: OrcaIdentity } }
 
-// POST /v1/provision: the Mac installs its host resume credential and mints client
+// POST /v1/provision: the Mac installs its host credential and mints client
 // invites. Only hashes cross the wire; the owner is the verified Orca token's sub.
 export function createProvisioningRoutes(args: {
   store: HomeRelayCredentialStore
@@ -62,6 +75,7 @@ export function createProvisioningRoutes(args: {
       return context.json({ error: 'invalid_request' }, 400)
     }
     const { relayHostId, kind, credentialHash, expiresAtMs } = body.data
+    const relayDeviceId = body.data.kind === 'host' ? null : body.data.relayDeviceId
     const nowMs = args.now()
     const maxLifetimeMs = kind === 'invite' ? INVITE_MAX_LIFETIME_MS : RESUME_MAX_LIFETIME_MS
     if (expiresAtMs <= nowMs || expiresAtMs > nowMs + maxLifetimeMs) {
@@ -72,6 +86,7 @@ export function createProvisioningRoutes(args: {
       credentialVersion = args.store.provision({
         relayHostId,
         kind,
+        relayDeviceId,
         credentialHash,
         expiresAtMs,
         ownerSub: context.get('identity').userId

@@ -15,6 +15,7 @@ const ORIGIN = 'https://relay.example.com'
 const MINUTE_MS = 60 * 1000
 const DAY_MS = 24 * 60 * MINUTE_MS
 const HOST_ID = 'AAAAAAAAAAAAAAAA'
+const DEVICE_ID = 'relay-device-1'
 
 // Two verified accounts, so a test can show that a second owner is refused.
 const IDENTITIES: Record<string, OrcaIdentity> = {
@@ -73,6 +74,18 @@ describe('POST /v1/provision', () => {
     return {
       relayHostId: HOST_ID,
       kind: 'resume',
+      relayDeviceId: DEVICE_ID,
+      credentialHash: newHash(),
+      expiresAtMs: Date.now() + DAY_MS,
+      ...extra
+    }
+  }
+
+  // The host's own credential carries no relay device.
+  function hostBody(extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      relayHostId: HOST_ID,
+      kind: 'host',
       credentialHash: newHash(),
       expiresAtMs: Date.now() + DAY_MS,
       ...extra
@@ -135,7 +148,7 @@ describe('POST /v1/provision', () => {
   })
 
   it('ignores an ownerSub in the body: the owner is the token sub', async () => {
-    const response = await provision(resumeBody({ ownerSub: 'user-2', owner: 'user-2' }))
+    const response = await provision(hostBody({ ownerSub: 'user-2', owner: 'user-2' }))
     expect(response.status).toBe(201)
     expect(storedOwners()).toEqual(['user-1'])
     expect(store.hasLiveHostCredential(HOST_ID, 'user-1', Date.now())).toBe(true)
@@ -206,6 +219,38 @@ describe('POST /v1/provision', () => {
       expect(response.status).toBe(400)
     }
     expect(storedOwners()).toEqual([])
+  })
+
+  it('refuses an invite or resume without a valid relayDeviceId with 400', async () => {
+    for (const body of [
+      resumeBody({ kind: 'invite', relayDeviceId: undefined, expiresAtMs: Date.now() + MINUTE_MS }),
+      resumeBody({ relayDeviceId: undefined }),
+      resumeBody({ relayDeviceId: '' }),
+      resumeBody({ relayDeviceId: 'x'.repeat(129) }),
+      resumeBody({ relayDeviceId: 42 })
+    ]) {
+      const response = await provision(body)
+      expect(response.status).toBe(400)
+    }
+    expect(storedOwners()).toEqual([])
+  })
+
+  it('refuses a host credential that carries a relayDeviceId with 400', async () => {
+    for (const relayDeviceId of [DEVICE_ID, null, '']) {
+      const response = await provision(hostBody({ relayDeviceId }))
+      expect(response.status).toBe(400)
+    }
+    expect(storedOwners()).toEqual([])
+  })
+
+  it('provisions a host credential without a relayDeviceId and binds a client one to its device', async () => {
+    expect((await provision(hostBody())).status).toBe(201)
+    expect(store.hasLiveHostCredential(HOST_ID, 'user-1', Date.now())).toBe(true)
+    const credentialHash = newHash()
+    expect((await provision(resumeBody({ credentialHash }))).status).toBe(201)
+    expect(
+      store.admitResume({ presentedHash: credentialHash, nowMs: Date.now() })?.relayDeviceId
+    ).toBe(DEVICE_ID)
   })
 
   it('refuses a body over the limit with 413', async () => {
