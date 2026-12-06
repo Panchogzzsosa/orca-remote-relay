@@ -385,46 +385,6 @@ importers:
         specifier: ^5.0.5
         version: 5.0.5(@types/node@24.19.2)(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(tsx@4.23.15))
 
-  apps/relay-home:
-    dependencies:
-      '@hono/node-server':
-        specifier: ^2.1.6
-        version: 2.1.6(hono@4.13.17)
-      '@orca-cloud/relay-contract':
-        specifier: workspace:*
-        version: link:../../packages/relay-contract
-      hono:
-        specifier: ^4.13.17
-        version: 4.13.17
-      jose:
-        specifier: ^6.2.16
-        version: 6.2.16
-      tweetnacl:
-        specifier: ^1.0.3
-        version: 1.0.3
-      ws:
-        specifier: ^8.23.1
-        version: 8.23.1
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: ^24.19.2
-        version: 24.19.2
-      '@types/ws':
-        specifier: ^8.18.2
-        version: 8.18.2
-      tsx:
-        specifier: ^4.23.15
-        version: 4.23.15
-      typescript:
-        specifier: ^7.0.2
-        version: 7.0.2
-      vitest:
-        specifier: ^5.0.5
-        version: 5.0.5(@types/node@24.19.2)(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(tsx@4.23.15))
-
   apps/relay-ingress:
     dependencies:
       '@orca-cloud/relay-contract':
