@@ -1,4 +1,4 @@
-import { scryptSync, timingSafeEqual } from 'node:crypto'
+import { scrypt, timingSafeEqual } from 'node:crypto'
 
 const ALPHABET = '23456789ABCDEFGHJKMNPQRSTVWXYZ'
 const CODE_COUNT = 10
@@ -8,8 +8,12 @@ const KEY_BYTES = 32
 const SCRYPT_OPTIONS = { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }
 const NORMALIZED_PATTERN = /^[23456789ABCDEFGHJKMNPQRSTVWXYZ]{8}$/
 
-function scryptHash(normalized: string, salt: Buffer): Buffer {
-  return scryptSync(normalized, salt, KEY_BYTES, SCRYPT_OPTIONS)
+function scryptHash(normalized: string, salt: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    scrypt(normalized, salt, KEY_BYTES, SCRYPT_OPTIONS, (error, key) =>
+      error ? reject(error) : resolve(key)
+    )
+  })
 }
 
 function normalizeCode(code: string): string {
@@ -34,22 +38,24 @@ function drawSymbols(randomBytes: (length: number) => Uint8Array): string {
   return symbols
 }
 
-export function mintBackupCodes(randomBytes: (length: number) => Uint8Array): {
+export async function mintBackupCodes(randomBytes: (length: number) => Uint8Array): Promise<{
   plain: string[]
   hashes: string[]
-} {
+}> {
   const plain: string[] = []
   const hashes: string[] = []
   for (let i = 0; i < CODE_COUNT; i++) {
     const symbols = drawSymbols(randomBytes)
     const salt = Buffer.from(randomBytes(SALT_BYTES))
     plain.push(`${symbols.slice(0, 4)}-${symbols.slice(4)}`)
-    hashes.push(`scrypt$${salt.toString('hex')}$${scryptHash(symbols, salt).toString('hex')}`)
+    hashes.push(
+      `scrypt$${salt.toString('hex')}$${(await scryptHash(symbols, salt)).toString('hex')}`
+    )
   }
   return { plain, hashes }
 }
 
-export function consumeBackupCode(hashes: string[], code: string): string[] | null {
+export async function consumeBackupCode(hashes: string[], code: string): Promise<string[] | null> {
   const normalized = normalizeCode(code)
   if (!NORMALIZED_PATTERN.test(normalized)) {
     return null
@@ -61,7 +67,7 @@ export function consumeBackupCode(hashes: string[], code: string): string[] | nu
       continue
     }
     const expected = Buffer.from(hashHex, 'hex')
-    const actual = scryptHash(normalized, Buffer.from(saltHex, 'hex'))
+    const actual = await scryptHash(normalized, Buffer.from(saltHex, 'hex'))
     if (expected.length === actual.length && timingSafeEqual(expected, actual) && matchIndex < 0) {
       matchIndex = i
     }
