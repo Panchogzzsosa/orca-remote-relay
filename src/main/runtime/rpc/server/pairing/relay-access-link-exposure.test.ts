@@ -104,3 +104,19 @@ it('still widens at start for a relay-bound desktop that has connected over the 
     })
   ).toBe(true)
 })
+
+it('never widens at start for a relay-bound desktop seen only over Relay', () => {
+  expect(
+    widensListenerAtStart({
+      lastSeenAt: 1_800_000_000_000,
+      pairingReach: 'network',
+      scope: 'runtime',
+      relayBinding: {
+        relayHostId: 'H'.repeat(16),
+        relayDeviceId: 'device-1',
+        ownerIdentityKey: 'o'
+      },
+      lastSourceClass: undefined
+    })
+  ).toBe(false)
+})
