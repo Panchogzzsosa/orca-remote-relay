@@ -66,6 +66,8 @@ export type MobileApi = {
     address?: string
     rotate?: boolean
     reach?: RuntimePairingReach
+    /** A relay access link only: the listener is never widened for it. */
+    relayOnly?: boolean
   }) => Promise<
     | {
         available: false

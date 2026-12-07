@@ -60,6 +60,8 @@ export const mobileApi = {
     rotate?: boolean
     // Gate host-wide exposure on the chosen reach: a loopback address may front an SSH tunnel.
     reach?: RuntimePairingReach
+    // A relay access link only: the listener is never widened for it.
+    relayOnly?: boolean
   }): Promise<
     | { available: false; reason?: 'network_exposure_failed'; guidance?: string }
     | {

@@ -132,6 +132,8 @@ export async function requestRuntimePairingOffer(
     grants?: readonly RuntimeDeviceGrant[]
     offerTtlMs?: number
     createdByDeviceId?: string
+    // 'as-bound': never widen the listener; a relay access link needs no inbound port.
+    exposure?: 'widen' | 'as-bound'
   },
   lookup: DefaultRouteInterfaceLookup = getWindowsDefaultRouteInterfaceNames
 ): Promise<ReturnType<PairingOfferServer['createPairingOffer']>> {
@@ -141,7 +143,7 @@ export async function requestRuntimePairingOffer(
   }
   // Widen before advertising remote reach; this-computer intent must not trigger the irreversible widening (STA-2370).
   const thisComputerOnly = servesThisComputerOnly(args.reach, ip)
-  if (!thisComputerOnly) {
+  if (!thisComputerOnly && args.exposure !== 'as-bound') {
     try {
       await server.ensureNetworkExposure()
     } catch (error) {

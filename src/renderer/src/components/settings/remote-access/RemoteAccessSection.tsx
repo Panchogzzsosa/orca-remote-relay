@@ -87,7 +87,10 @@ export function RemoteAccessSection(): React.JSX.Element | null {
   const handleCopyLink = async (): Promise<void> => {
     setNotice(null)
     setPending('copy')
-    const offer = await window.api.mobile.getRuntimePairingUrl().catch(() => null)
+    // Relay only: copying the link must never open an inbound port on this computer.
+    const offer = await window.api.mobile
+      .getRuntimePairingUrl({ relayOnly: true })
+      .catch(() => null)
     try {
       if (offer?.available && offer.relayAccessLink) {
         await window.api.ui.writeClipboardText(offer.relayAccessLink)

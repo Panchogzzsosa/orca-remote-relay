@@ -25,6 +25,7 @@ import {
   type MobilePairingQrResult
 } from '../runtime/rpc/server/pairing/mobile-pairing-qr'
 import { usesOlderPairingMethod } from '../runtime/rpc/server/pairing/pairing-ticket-exchange'
+import { requestRelayAccessLink } from '../runtime/rpc/server/pairing/relay-access-link-request'
 import {
   MOBILE_PAIRING_OFFER_TTL_MS,
   RUNTIME_PAIRING_OFFER_TTL_MS
@@ -131,7 +132,29 @@ export function registerMobileHandlers(
 
   ipc.handle(
     'mobile:getRuntimePairingUrl',
-    async (_event, args?: { address?: string; rotate?: boolean; reach?: RuntimePairingReach }) => {
+    async (
+      _event,
+      args?: {
+        address?: string
+        rotate?: boolean
+        reach?: RuntimePairingReach
+        relayOnly?: boolean
+      }
+    ) => {
+      if (args?.relayOnly) {
+        const link = await requestRelayAccessLink(rpcServer, getDefaultRouteInterfaceNames)
+        return link.available
+          ? {
+              available: true as const,
+              pairingUrl: link.pairingUrl,
+              relayAccessLink: link.relayAccessLink,
+              webClientUrl: null,
+              endpoint: '',
+              deviceId: link.deviceId,
+              expiresAt: link.expiresAt
+            }
+          : { available: false as const, guidance: link.guidance }
+      }
       const direct = await requestRuntimePairingOffer(
         rpcServer,
         {

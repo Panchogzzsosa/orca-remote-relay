@@ -1,3 +1,4 @@
+import { widensListenerAtStart } from './pairing/device-network-reach'
 import { stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { AGENT_LAUNCH_RUNTIME_CAPABILITY } from '../../../../shared/agent-launch/contracts/agent-launch-runtime-capability'
@@ -184,9 +185,7 @@ export class RuntimeRpcLifecycle extends RuntimeRpcWebSocketDispatch {
       return WS_BIND_HOST_ALL_INTERFACES
     }
     const hasConnectedNetworkDevice =
-      this.deviceRegistry
-        ?.listDevices()
-        .some((device) => device.lastSeenAt > 0 && device.pairingReach !== 'this-computer') ?? false
+      this.deviceRegistry?.listDevices().some(widensListenerAtStart) ?? false
     return hasConnectedNetworkDevice ? WS_BIND_HOST_ALL_INTERFACES : WS_BIND_HOST_LOOPBACK
   }
 
