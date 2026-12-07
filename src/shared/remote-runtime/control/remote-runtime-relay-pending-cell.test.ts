@@ -6,11 +6,15 @@ import { relayRuntimeChannelOpener } from './remote-runtime-relay-authenticated-
 import { RelayRuntimeDialMemory } from './remote-runtime-relay-dial-memory'
 
 it('dials a pending resume at its own cell once a refused resume left no other (R16-19)', async () => {
-  const dialed: string[] = []
+  // Settles on the dial itself: the cell its first socket is created for.
+  let socketCreated: (host: string) => void = () => {}
+  const dialedCell = new Promise<string>((resolve) => {
+    socketCreated = resolve
+  })
   const platform: RelayClientPlatform = {
     ...NODE_RELAY_CLIENT_PLATFORM,
     createSocket: (url) => {
-      dialed.push(new URL(url).host)
+      socketCreated(new URL(url).host)
       return { OPEN: 1, readyState: 0, bufferedAmount: 0, send: () => {}, close: () => {} }
     }
   }
@@ -50,10 +54,9 @@ it('dials a pending resume at its own cell once a refused resume left no other (
     onAnswer: ignore,
     onClosed: ignore
   })
-  await new Promise((resolve) => setImmediate(resolve))
-
+  // A refused opener fails here, before waiting on a socket it would never create.
   expect(opened.ok).toBe(true)
-  expect(dialed).toEqual(['c9.relay.test'])
+  expect(await dialedCell).toBe('c9.relay.test')
   if (opened.ok) {
     opened.channel.close()
   }
