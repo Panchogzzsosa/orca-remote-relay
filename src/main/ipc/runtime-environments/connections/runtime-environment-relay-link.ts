@@ -5,6 +5,14 @@ import {
 } from '../../../../shared/remote-runtime/control/remote-runtime-one-link'
 import type { RemoteRuntimeSharedControlConnectionOptions } from '../../../../shared/remote-runtime/control/remote-runtime-shared-control-types'
 import { getSecretStore, hasSecretStore } from '../../../../shared/secure-storage/secret-store'
+import {
+  getAppEnvironment,
+  hasAppEnvironment
+} from '../../../../shared/app-lifecycle/app-environment'
+import {
+  afterRelayLinksLoad,
+  persistedRelayLinkStore
+} from './runtime-environment-relay-link-record'
 import { assertRelayCredentialStorable } from '../../../runtime/rpc/server/pairing/second-factor/linux-keyring'
 import { remoteRuntimeOneLinkAllowed } from './runtime-environment-one-link'
 import { onTeamCapabilitiesInvalidated } from '../../../orca-profiles/cloud-auth/active-team-capabilities'
@@ -28,8 +36,10 @@ import type { SharedHostLinkEntry } from '../../../../shared/remote-runtime/rela
 import { NODE_RELAY_CLIENT_PLATFORM } from '../../../../shared/remote-runtime/relay/client/node/node-relay-client-platform'
 import { pairedRuntimeConnectionIdentity } from '../../../../shared/remote-runtime/pairing/paired-runtime-connection'
 
-// Test-only Relay pairings keep their resume credential for this app run; a restart pairs again.
+// A pairing attempt's entry until its server is saved; a saved server's lives sealed on disk.
 const entries = new Map<string, SharedHostLinkEntry>()
+// Mirrors the saved servers' sealed records on disk (runtime-environment-relay-link-record.ts).
+const persistedEntries = new Map<string, SharedHostLinkEntry>()
 // Each Relay host's dial memory, so an explicit Connect or a wake can lift its offline hold.
 const dialMemories = new Map<string, RelayRuntimeDialMemory>()
 // The same, for each Relay host's relayed-WSL-host socket (relayed-wsl-host-connection.ts).
@@ -52,35 +62,24 @@ export function relayControlChannelOpener(
   // Tests reach a stand-in cell; the app dials the real one.
   platform = NODE_RELAY_CLIENT_PLATFORM,
   // A shared agent's host keeps its Relay credentials with its share; a test pairing, here.
-  sharedHostRelay?: RuntimeRelayCredentialStore
+  sharedHostRelay?: RuntimeRelayCredentialStore,
+  // A saved server's: its entry is sealed on disk with its record (R16-14). None while pairing.
+  environmentId?: string
 ): ((clientCapabilities: readonly string[]) => AuthenticatedRuntimeChannelOpener) | null {
   if (!isRuntimeRelayEndpoint(connection.endpoint)) {
     return null
   }
-  const key = pairedRuntimeConnectionIdentity(connection)
-  // A host signed in to by key is a share's: once the share is gone, nothing is left to dial.
-  const store: RuntimeRelayCredentialStore =
-    sharedHostRelay ??
-    (connection.credential.kind === 'device-key'
-      ? { entry: () => undefined, save: () => {} }
-      : {
-          entry: () => entries.get(key) ?? runtimeRelayLinkEntry(connection) ?? undefined,
-          save: (entry) => {
-            if (entry.resume || entry.pendingResume) {
-              assertRelayCredentialStorable({
-                platform: process.platform,
-                readBackend: () =>
-                  hasSecretStore() ? (getSecretStore().selectedStorageBackend?.() ?? null) : null
-              })
-            }
-            entries.set(key, entry)
-            if (entry.resume) {
-              resumeKept.get(key)?.()
-            }
-          }
-        })
+  // A saved server's credential is on disk: its dials wait for the file's first read.
+  const savedIn =
+    !sharedHostRelay &&
+    connection.credential.kind === 'token' &&
+    environmentId !== undefined &&
+    hasAppEnvironment()
+      ? getAppEnvironment().getPath('userData')
+      : null
+  const store = sharedHostRelay ?? relayCredentialStore(connection, environmentId, savedIn)
   return (clientCapabilities) => {
-    const relay = relayRuntimeChannelOpener(connection, {
+    const opener = relayRuntimeChannelOpener(connection, {
       platform,
       store,
       clientCapabilities,
@@ -90,6 +89,7 @@ export function relayControlChannelOpener(
       credentialKeeper: sharedHostRelay ? 'client' : 'host',
       memory
     })
+    const relay = savedIn === null ? opener : afterRelayLinksLoad(savedIn, opener)
     return (events) => {
       if (!allowed()) {
         return { ok: false, error: relayOneLinkOffError() }
@@ -133,7 +133,8 @@ export function controlLinkOptions(
     () => remoteRuntimeOneLinkAllowed(environmentId, connection),
     memory,
     platform,
-    sharedHostKey(environmentId)?.relay
+    sharedHostKey(environmentId)?.relay,
+    environmentId
   )
   if (openChannel) {
     dialMemories.set(environmentId, memory)
@@ -170,6 +171,53 @@ export function cutRelayLinksTurnedOff(): void {
   }
 }
 onTeamCapabilitiesInvalidated(cutRelayLinksTurnedOff)
+
+/** Where a Relay host's credentials live: a share's with its share, a saved server's sealed on
+ *  disk (R16-14), a pairing attempt's in memory until its server is saved. */
+function relayCredentialStore(
+  connection: PairedRuntimeConnection,
+  environmentId: string | undefined,
+  savedIn: string | null
+): RuntimeRelayCredentialStore {
+  // A host signed in to by key is a share's: once the share is gone, nothing is left to dial.
+  if (connection.credential.kind === 'device-key') {
+    return { entry: () => undefined, save: () => {} }
+  }
+  const key = pairedRuntimeConnectionIdentity(connection)
+  if (environmentId !== undefined && savedIn !== null) {
+    return persistedRelayLinkStore({
+      userDataPath: () => savedIn,
+      environmentId,
+      identity: key,
+      cache: persistedEntries,
+      staged: () => entries.get(key),
+      rebuild: (persisted) => runtimeRelayLinkEntry(connection, persisted) ?? undefined,
+      assertStorable: assertRelayStorable,
+      // Saved now: the pairing's in-memory copy goes.
+      onSaved: () => void entries.delete(key)
+    })
+  }
+  return {
+    entry: () => entries.get(key) ?? runtimeRelayLinkEntry(connection) ?? undefined,
+    save: (entry) => {
+      if (entry.resume || entry.pendingResume) {
+        assertRelayStorable()
+      }
+      entries.set(key, entry)
+      if (entry.resume) {
+        resumeKept.get(key)?.()
+      }
+    }
+  }
+}
+
+function assertRelayStorable(): void {
+  assertRelayCredentialStorable({
+    platform: process.platform,
+    readBackend: () =>
+      hasSecretStore() ? (getSecretStore().selectedStorageBackend?.() ?? null) : null
+  })
+}
 
 function relayOneLinkOffError(): RemoteRuntimeClientError {
   return new RemoteRuntimeClientError(
@@ -218,7 +266,8 @@ export function relayedHostLinkOptions(
     () => remoteRuntimeOneLinkAllowed(environmentId, connection),
     memory,
     platform,
-    sharedHostKey(environmentId)?.relay
+    sharedHostKey(environmentId)?.relay,
+    environmentId
   )
   if (openChannel) {
     relayedDialMemories.set(environmentId, memory)

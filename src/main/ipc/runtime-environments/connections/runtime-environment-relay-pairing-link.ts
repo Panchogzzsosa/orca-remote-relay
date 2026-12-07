@@ -16,13 +16,17 @@ const RESUME_HANDOVER_WAIT_MS = 5_000
 function relayControlConnection(
   connection: PairedRuntimeConnection,
   allowedFor: string,
-  platform: typeof NODE_RELAY_CLIENT_PLATFORM
+  platform: typeof NODE_RELAY_CLIENT_PLATFORM,
+  // A saved server's id, so the dial reads its sealed credential (R16-14); none while pairing.
+  environmentId?: string
 ): RemoteRuntimeSharedControlConnection | null {
   const openChannel = relayControlChannelOpener(
     connection,
     () => remoteRuntimeOneLinkAllowed(allowedFor, connection),
     new RelayRuntimeDialMemory(),
-    platform
+    platform,
+    undefined,
+    environmentId
   )
   return openChannel
     ? new RemoteRuntimeSharedControlConnection(connection, {
@@ -102,5 +106,5 @@ export function openSavedRelayVerifyLink(
   connection: PairedRuntimeConnection,
   platform = NODE_RELAY_CLIENT_PLATFORM
 ): RemoteRuntimeSharedControlConnection | null {
-  return relayControlConnection(connection, environmentId, platform)
+  return relayControlConnection(connection, environmentId, platform, environmentId)
 }

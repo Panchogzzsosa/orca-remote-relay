@@ -279,10 +279,15 @@ function credentialUnavailableError(): RemoteRuntimeClientError {
   )
 }
 
-/** The Relay reach a test-paired runtime's endpoint names, as a link entry with its first invite. */
+/** A test-paired runtime's link entry: its persisted record (resume credential and any pending
+ *  resume) when it has one, else the Relay reach its endpoint names, with its first invite (R16-14). */
 export function runtimeRelayLinkEntry(
-  connection: PairedRuntimeConnection
+  connection: PairedRuntimeConnection,
+  persisted?: SharedHostLinkEntry
 ): SharedHostLinkEntry | null {
+  if (persisted) {
+    return persisted
+  }
   const reach = parseRuntimeRelayEndpoint(connection.endpoint)
   if (!reach?.inviteToken || reach.inviteExpiresAt === undefined || !connection.pairedDeviceId) {
     return null
