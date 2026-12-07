@@ -96,6 +96,17 @@ describe('a saved relay server keeps its resume credential across a restart (R16
   })
 })
 
+describe('a saved pending resume keeps the cell it dials (R16-19)', () => {
+  it('reads the pending resume’s cell back after a restart', async () => {
+    await loadRelayLinkRecords(userDataPath)
+    const relay = { cellUrl: 'https://c7.relay.test', relayHostId: 'H'.repeat(16) }
+    freshStore().save({ pendingResume: { token: PENDING_TOKEN, hash: 'h', reqId: 'r', relay } })
+    await restart()
+
+    expect(freshStore().entry()?.pendingResume?.relay).toEqual(relay)
+  })
+})
+
 describe('a removed or re-paired relay server leaves no sealed record behind', () => {
   it('deletes the record from the file when its server is removed', async () => {
     await loadRelayLinkRecords(userDataPath)

@@ -58,6 +58,9 @@ const STATUS = {
   capabilities: [PAIRING_TICKET_EXCHANGE_RUNTIME_CAPABILITY]
 }
 
+// What the stand-in host answers status.get with; a host without the exchange has no capability.
+type HostStatus = Omit<typeof STATUS, 'capabilities'> & { capabilities: readonly string[] }
+
 function stringField(params: unknown, name: string): string {
   const value =
     typeof params === 'object' && params !== null
@@ -67,7 +70,7 @@ function stringField(params: unknown, name: string): string {
 }
 
 /** The host over the attempt's Relay link: what each call answers, and every call it saw. */
-function hostOverRelay(codes: Record<string, 'ok' | 'invalid-code'>, status: object = STATUS) {
+function hostOverRelay(codes: Record<string, 'ok' | 'invalid-code'>, status: HostStatus = STATUS) {
   const calls: { method: string; params: unknown }[] = []
   const answer = (method: string, params: unknown): unknown => {
     if (method === 'status.get') {
@@ -273,5 +276,38 @@ describe('a refused exchange keeps the ticket, and the resume handed to it (R16-
     expect(pairedRuntimeConnectionIdentity(saved)).toBe(ticketIdentity)
     expect(relayLinkEntries.get(ticketIdentity)).toEqual({ resume })
     relayLinkEntries.delete(ticketIdentity)
+  })
+})
+
+describe('a relay pairing whose save fails keeps no handed-over credential (R16-18)', () => {
+  it('forgets the resume it handed to the exchanged token', async () => {
+    const host = hostOverRelay({ '123456': 'ok' })
+    const ticketIdentity = pairedRuntimeConnectionIdentity(pairedRuntimeConnectionFromOffer(OFFER))
+    const resume = {
+      token: 'resume-token',
+      hash: 'resume-hash',
+      version: 1,
+      relay: { cellUrl: 'https://c1.relay.test', relayHostId: 'H'.repeat(16) }
+    }
+    const attempts = new RelayPairingAttempts({
+      open: (connection, inviteToken) => {
+        const opened = openRelayPairingLink(connection, inviteToken)
+        relayLinkEntries.set(ticketIdentity, { ...relayLinkEntries.get(ticketIdentity), resume })
+        return { ...opened, link: host.link }
+      },
+      save: async () => ({ ok: false, kind: 'environment-save-failed', message: 'not saved' }),
+      newId: () => 'attempt-5'
+    })
+    await attempts.start({ name: 'Mac', offer: OFFER, inviteToken: 'I'.repeat(43) })
+
+    expect(await attempts.submitCode({ attemptId: 'attempt-5', code: '123456' })).toMatchObject({
+      ok: false
+    })
+    const proposed = stringField(host.calls.at(-1)!.params, 'deviceToken')
+    const exchangedIdentity = pairedRuntimeConnectionIdentity(
+      pairedRuntimeConnectionFromOffer({ ...OFFER, deviceToken: proposed })
+    )
+    expect(proposed).not.toBe('')
+    expect(relayLinkEntries.get(exchangedIdentity)).toBeUndefined()
   })
 })

@@ -2,7 +2,11 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { RelayOuterError } from '../relay/client/relay-e2ee-link'
 import { RelayDirectorHttpError } from '../relay/client/relay-director-resolve'
 import { RelayDialAbortedError } from '../relay/client/relay-director-fallback'
-import { dialRelayRuntimeLink, RelayRuntimeDialMemory } from './remote-runtime-relay-dial-memory'
+import {
+  dialRelayRuntimeLink,
+  RelayRuntimeDialMemory,
+  withRelayCell
+} from './remote-runtime-relay-dial-memory'
 
 const START = 1_000_000
 const hostOffline = () => new RelayOuterError(4404)
@@ -93,4 +97,17 @@ it("holds a redial within an offline episode for the director's Retry-After", as
   memory.noteDialFailed(hostOffline())
   await dialWith(memory, () => new RelayDirectorHttpError(429, 20_000), 1)
   expect(heldFor(memory)).toBe(20_000)
+})
+
+it('moves a pending resume’s cell with the resume’s when the director names a new one', () => {
+  const reach = { cellUrl: 'https://c1.relay.test', relayHostId: 'H'.repeat(16) }
+  const moved = withRelayCell(
+    {
+      resume: { token: 'resume', hash: 'h1', version: 1, relay: reach },
+      pendingResume: { token: 'pending', hash: 'h2', reqId: 'r1', relay: reach }
+    },
+    'https://c2.relay.test'
+  )
+  expect(moved.resume?.relay.cellUrl).toBe('https://c2.relay.test')
+  expect(moved.pendingResume?.relay?.cellUrl).toBe('https://c2.relay.test')
 })

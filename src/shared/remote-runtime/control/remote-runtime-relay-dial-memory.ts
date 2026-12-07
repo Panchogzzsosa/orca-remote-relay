@@ -145,17 +145,17 @@ export function relayCredentialRefused(error: Error): boolean {
 
 /** The entry with the host's cell the director named, for the next dial. */
 export function withRelayCell(entry: SharedHostLinkEntry, cellUrl: string): SharedHostLinkEntry {
-  if (entry.resume) {
-    return { ...entry, resume: { ...entry.resume, relay: { ...entry.resume.relay, cellUrl } } }
-  }
   const pending = entry.pendingResume
-  return {
-    ...entry,
-    ...(entry.offer ? { offer: { ...entry.offer, relay: { ...entry.offer.relay, cellUrl } } } : {}),
-    ...(pending?.relay
-      ? { pendingResume: { ...pending, relay: { ...pending.relay, cellUrl } } }
-      : {})
+  // A pending resume's cell moves too, whether or not a resume is kept beside it (R16-20).
+  const moved = pending?.relay
+    ? { ...entry, pendingResume: { ...pending, relay: { ...pending.relay, cellUrl } } }
+    : entry
+  if (entry.resume) {
+    return { ...moved, resume: { ...entry.resume, relay: { ...entry.resume.relay, cellUrl } } }
   }
+  return entry.offer
+    ? { ...moved, offer: { ...entry.offer, relay: { ...entry.offer.relay, cellUrl } } }
+    : moved
 }
 
 /** Dials a host's Relay link, redialing within an offline episode until it connects or ends. */
