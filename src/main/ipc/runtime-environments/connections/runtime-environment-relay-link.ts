@@ -9,10 +9,8 @@ import {
   getAppEnvironment,
   hasAppEnvironment
 } from '../../../../shared/app-lifecycle/app-environment'
-import {
-  afterRelayLinksLoad,
-  persistedRelayLinkStore
-} from './runtime-environment-relay-link-record'
+import { afterRelayLinksLoad } from './runtime-environment-relay-link-record'
+import { persistedRelayLinkStore } from './runtime-environment-relay-link-store'
 import { assertRelayCredentialStorable } from '../../../runtime/rpc/server/pairing/second-factor/linux-keyring'
 import { remoteRuntimeOneLinkAllowed } from './runtime-environment-one-link'
 import { onTeamCapabilitiesInvalidated } from '../../../orca-profiles/cloud-auth/active-team-capabilities'
@@ -38,8 +36,6 @@ import { pairedRuntimeConnectionIdentity } from '../../../../shared/remote-runti
 
 // A pairing attempt's entry until its server is saved; a saved server's lives sealed on disk.
 const entries = new Map<string, SharedHostLinkEntry>()
-// Mirrors the saved servers' sealed records on disk (runtime-environment-relay-link-record.ts).
-const persistedEntries = new Map<string, SharedHostLinkEntry>()
 // Each Relay host's dial memory, so an explicit Connect or a wake can lift its offline hold.
 const dialMemories = new Map<string, RelayRuntimeDialMemory>()
 // The same, for each Relay host's relayed-WSL-host socket (relayed-wsl-host-connection.ts).
@@ -189,7 +185,6 @@ function relayCredentialStore(
       userDataPath: () => savedIn,
       environmentId,
       identity: key,
-      cache: persistedEntries,
       staged: () => entries.get(key),
       rebuild: (persisted) => runtimeRelayLinkEntry(connection, persisted) ?? undefined,
       assertStorable: assertRelayStorable,

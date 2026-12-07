@@ -19,6 +19,11 @@ import {
   forgetRemoteLayoutSnapshot,
   type RemoteLayoutSnapshotStore
 } from '../../../remote-layout-snapshot/remote-layout-snapshot-recorder'
+import { forgetSavedRelayLink } from '../connections/runtime-environment-relay-link-store'
+import {
+  getAppEnvironment,
+  hasAppEnvironment
+} from '../../../../shared/app-lifecycle/app-environment'
 import type { HostRepoCatalogSnapshotStore } from '../../../host-repo-catalog-snapshot/host-repo-catalog-snapshot-recorder'
 
 export type RemovedServerStore = RemoteLayoutSnapshotStore &
@@ -53,6 +58,15 @@ export function retireRemovedRuntimeEnvironment(
   store.setHostRepoCatalogSnapshot(environmentId, null)
   clearRuntimeEnvironmentManualDisconnect(environmentId)
   const retiring = Promise.resolve(invalidateTransport(environmentId))
+  // Its sealed relay credential goes too, now and once its link is closed, so a save from that
+  // link's last moments cannot bring it back: nothing of a removed server's pairing stays on disk.
+  const relayLinksIn =
+    userDataPath ?? (hasAppEnvironment() ? getAppEnvironment().getPath('userData') : undefined)
+  if (relayLinksIn) {
+    const forget = (): Promise<void> => forgetSavedRelayLink(relayLinksIn, environmentId)
+    void forget()
+    void retiring.then(forget, forget)
+  }
   // Explicit removal retires browser storage after client hosts release their live partitions.
   void retireBrowserRoutePartitionStorageForEnvironment({
     environmentId,

@@ -11,9 +11,12 @@ import {
   _forgetRelayLinkRecordsForTests,
   flushRelayLinkRecords,
   getRelayLinksPath,
-  loadRelayLinkRecords,
-  persistedRelayLinkStore
+  loadRelayLinkRecords
 } from './runtime-environment-relay-link-record'
+import {
+  forgetSavedRelayLink,
+  persistedRelayLinkStore
+} from './runtime-environment-relay-link-store'
 
 const RESUME_TOKEN = 'resume-token-7f3a9c1e5b2d8f4a6c0e'
 const RESUME_HASH = 'resume-hash-2b4d6f8a0c1e3a5c7e9b'
@@ -90,5 +93,30 @@ describe('a saved relay server keeps its resume credential across a restart (R16
     await restart()
 
     expect(freshStore().entry()?.resume).toBeUndefined()
+  })
+})
+
+describe('a removed or re-paired relay server leaves no sealed record behind (round 3)', () => {
+  it('deletes the record from the file when its server is removed', async () => {
+    await loadRelayLinkRecords(userDataPath)
+    freshStore().save(ENTRY)
+    await flushRelayLinkRecords(userDataPath)
+    expect(readFileSync(getRelayLinksPath(userDataPath), 'utf8')).toContain('env-1')
+
+    await forgetSavedRelayLink(userDataPath, 'env-1')
+    await restart()
+
+    expect(JSON.parse(readFileSync(getRelayLinksPath(userDataPath), 'utf8')).links).toEqual({})
+    expect(freshStore().entry()).toBeUndefined()
+  })
+
+  it('keeps only the new pairing’s record when a link replaced the old one', async () => {
+    await loadRelayLinkRecords(userDataPath)
+    freshStore('device-token-1').save(ENTRY)
+
+    await forgetSavedRelayLink(userDataPath, 'env-1', 'device-token-2')
+    await restart()
+
+    expect(JSON.parse(readFileSync(getRelayLinksPath(userDataPath), 'utf8')).links).toEqual({})
   })
 })

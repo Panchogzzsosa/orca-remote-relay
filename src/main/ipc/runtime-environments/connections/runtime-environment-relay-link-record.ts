@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { lazyZodSchema } from '../../../../shared/schema/lazy-zod-schema'
 import type { SharedHostLinkEntry } from '../../../../shared/remote-runtime/relay/client/shared-host-relay-link'
-import type { RuntimeRelayCredentialStore } from '../../../../shared/remote-runtime/control/remote-runtime-relay-authenticated-channel'
 import {
   canSealRelayToken,
   isSealedRelayToken,
@@ -189,6 +188,41 @@ export function writeRelayLinkRecord(
   } else {
     delete links[environmentId]
   }
+  publishRelayLinks(userDataPath, state, links)
+}
+
+/**
+ * Deletes this server's sealed record, keeping it only when it is `keepIdentity`'s pairing: a
+ * removed server leaves none behind, and a replaced pairing leaves only the new one's (round 3).
+ */
+export function forgetRelayLinkRecord(
+  userDataPath: string,
+  environmentId: string,
+  keepIdentity?: string
+): Promise<void> {
+  const state = relayLinksState(userDataPath)
+  return state.load.then(() => {
+    if (!Object.hasOwn(state.links, environmentId)) {
+      return
+    }
+    if (
+      keepIdentity !== undefined &&
+      readRelayLinkRecord(userDataPath, environmentId, keepIdentity) !== undefined
+    ) {
+      return
+    }
+    const links = { ...state.links }
+    delete links[environmentId]
+    publishRelayLinks(userDataPath, state, links)
+  })
+}
+
+// The links become current now, and the file follows behind every earlier write.
+function publishRelayLinks(
+  userDataPath: string,
+  state: RelayLinksState,
+  links: Record<string, string>
+): void {
   state.links = links
   state.writes = state.writes
     .then(() => state.load)
@@ -244,50 +278,5 @@ export function afterRelayLinksLoad(
         }
       }
     }
-  }
-}
-
-/**
- * A saved server's Relay credential store: the sealed record on disk is the truth, and `cache` only
- * mirrors what was last read from or written to it. A pairing's handed-over entry (`staged`) is
- * written to disk the first time its server reads it, so it survives a restart.
- */
-export function persistedRelayLinkStore(args: {
-  userDataPath: () => string
-  environmentId: string
-  identity: string
-  cache: Map<string, SharedHostLinkEntry>
-  staged: () => SharedHostLinkEntry | undefined
-  rebuild: (persisted: SharedHostLinkEntry | undefined) => SharedHostLinkEntry | undefined
-  assertStorable: () => void
-  onSaved?: (entry: SharedHostLinkEntry) => void
-}): RuntimeRelayCredentialStore {
-  const cacheKey = `${args.environmentId}\n${args.identity}`
-  const save = (entry: SharedHostLinkEntry): void => {
-    if (entry.resume || entry.pendingResume) {
-      args.assertStorable()
-    }
-    writeRelayLinkRecord(args.userDataPath(), args.environmentId, args.identity, entry)
-    args.cache.set(cacheKey, entry)
-    args.onSaved?.(entry)
-  }
-  return {
-    entry: () => {
-      const cached = args.cache.get(cacheKey)
-      if (cached) {
-        return cached
-      }
-      const persisted = readRelayLinkRecord(args.userDataPath(), args.environmentId, args.identity)
-      if (persisted) {
-        args.cache.set(cacheKey, persisted)
-        return args.rebuild(persisted)
-      }
-      const staged = args.staged()
-      if (staged) {
-        save(staged)
-      }
-      return args.rebuild(staged)
-    },
-    save
   }
 }
