@@ -38,7 +38,8 @@ function relayHost(): OrcaRuntimeRpcServer {
           assignmentEpoch: 1,
           relayHostId: 'H'.repeat(16),
           inviteToken: 'I'.repeat(43),
-          inviteExpiresAt: Date.now() + 5 * 60_000,
+          // A fixed instant far ahead: the invite is never expired, with no wall clock read.
+          inviteExpiresAt: 4_102_444_800_000,
           e2eeFraming: 2
         },
         binding: { relayHostId: 'H'.repeat(16), relayDeviceId, ownerIdentityKey: 'owner' }
