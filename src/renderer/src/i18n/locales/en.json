@@ -10947,7 +10947,7 @@
           "removeDefaultServerRowMenuDescription": "This server is the default host for new projects. Change the default from a server’s ⋯ menu before removing it. Existing host sessions are left alone.",
           "connectedNewProjectsRowMenuHint": "Connected to {{value0}}. To create new projects there by default, choose Open new projects here in its ⋯ menu.",
           "removeDefaultServerRowMenuBlocked": "This server is the default host for new projects. Change the default from a server’s ⋯ menu before removing it.",
-          "relayPairingFailed": "Could not finish pairing over Relay. Paste the access link again."
+          "relayPairingFailed": "Could not finish pairing over Relay. Ask the owner for a new access link from the other computer."
         },
         "RuntimePairingGeneratedUrlRows": {
           "0495f68959": "Copy {{value0}}"
@@ -14429,7 +14429,8 @@
           "optional": "(optional)",
           "headlessHelpPrefix": "Running Orca without a window? On that computer, run",
           "relayDestination": "Orca Relay",
-          "relayCodeHint": "You will enter a code from your authenticator app next."
+          "relayCodeHint": "You will enter a code from your authenticator app next.",
+          "relayLinkSpentHelp": "This access link can’t be used again. Ask the owner to make a new link on the other computer, then paste it here."
         },
         "CloudVmSetupGuide": {
           "cardTitle": "Cloud VMs",

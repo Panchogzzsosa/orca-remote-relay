@@ -1,4 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import '../../../../shared/remote-runtime/host-store/environment-store-worker-test-fixture'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { relayLinkEntries } from '../connections/runtime-environment-relay-link'
+import { openRelayPairingLink } from '../connections/runtime-environment-relay-pairing-link'
+import { saveVerifiedRelayPairing } from './runtime-environment-pairing-verification'
+import { pairedRuntimeConnectionIdentity } from '../../../../shared/remote-runtime/pairing/paired-runtime-connection'
+import { RELAY_LINK_SPENT_ERROR_CODE } from '../../../../shared/remote-runtime/pairing/relay-pairing-contract'
 import {
   remoteRuntimeOneLinkFor,
   type RemoteRuntimeOneLink
@@ -91,7 +100,7 @@ describe('relay pairing exchanges the ticket only after the code (R16-5)', () =>
     const saved: string[] = []
     let closed = 0
     const attempts = new RelayPairingAttempts({
-      open: () => ({ link: host.link, handOver: async () => {}, close: () => void closed++ }),
+      open: () => ({ link: host.link, handOver: async () => true, close: () => void closed++ }),
       save: async ({ pairingCode }) => {
         saved.push(pairingCode)
         return { ok: false, kind: 'environment-save-failed', message: 'not saved in this test' }
@@ -143,7 +152,7 @@ describe('relay pairing exchanges the ticket only after the code (R16-5)', () =>
   it('drops the ticket on cancel without an exchange', async () => {
     const host = hostOverRelay({})
     const attempts = new RelayPairingAttempts({
-      open: () => ({ link: host.link, handOver: async () => {}, close: () => {} }),
+      open: () => ({ link: host.link, handOver: async () => true, close: () => {} }),
       save: async () => ({ ok: false, kind: 'environment-save-failed', message: 'unused' }),
       newId: () => 'attempt-2'
     })
@@ -152,5 +161,47 @@ describe('relay pairing exchanges the ticket only after the code (R16-5)', () =>
     expect(attempts.pendingCount()).toBe(0)
     expect(remoteRuntimeOneLinkFor(pairedRuntimeConnectionFromOffer(OFFER))).toBeNull()
     expect(host.calls.map((call) => call.method)).not.toContain(EXCHANGE_PAIRING_TICKET_METHOD)
+  })
+})
+
+describe('a relay pairing whose host pushes no resume credential saves nothing (fix round 4)', () => {
+  let userDataPath = ''
+  afterEach(() => {
+    vi.useRealTimers()
+    rmSync(userDataPath, { recursive: true, force: true })
+  })
+
+  it('times out the handover, then leaves no server, no file and no staged entry', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    userDataPath = mkdtempSync(join(tmpdir(), 'orca-relay-handover-'))
+    const host = hostOverRelay({ '123456': 'ok' })
+    const attempts = new RelayPairingAttempts({
+      // The real pairing link stages and hands over; only its calls reach the stand-in host.
+      open: (connection, inviteToken) => ({
+        ...openRelayPairingLink(connection, inviteToken),
+        link: host.link
+      }),
+      save: (args) => saveVerifiedRelayPairing(userDataPath, args),
+      newId: () => 'attempt-3'
+    })
+    await attempts.start({ name: 'Mac', offer: OFFER, inviteToken: 'I'.repeat(43) })
+
+    const submitted = attempts.submitCode({ attemptId: 'attempt-3', code: '123456' })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(await submitted).toMatchObject({
+      ok: false,
+      kind: 'connection-interrupted',
+      errorCode: RELAY_LINK_SPENT_ERROR_CODE
+    })
+
+    expect(readdirSync(userDataPath)).toEqual([])
+    const proposed = stringField(host.calls.at(-1)!.params, 'deviceToken')
+    expect(proposed).not.toBe('')
+    for (const token of [TICKET, proposed]) {
+      const identity = pairedRuntimeConnectionIdentity(
+        pairedRuntimeConnectionFromOffer({ ...OFFER, deviceToken: token })
+      )
+      expect(relayLinkEntries.get(identity)).toBeUndefined()
+    }
   })
 })

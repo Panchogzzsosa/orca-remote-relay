@@ -74,11 +74,14 @@ export function openRelayPairingLink(
     link: control,
     handOver: async (exchanged) => {
       await waitForPushedResume(key)
-      const entry = relayLinkEntries.get(key)
+      const resume = relayLinkEntries.get(key)?.resume
       close()
-      if (entry) {
-        relayLinkEntries.set(pairedRuntimeConnectionIdentity(exchanged), entry)
+      if (!resume) {
+        return false
       }
+      // Only the resume credential moves: the spent invite is never saved (fix round 4, item 5).
+      relayLinkEntries.set(pairedRuntimeConnectionIdentity(exchanged), { resume })
+      return true
     },
     close
   }

@@ -65,7 +65,8 @@ function credentialToDial(entry: SharedHostLinkEntry, now: number): RelayRuntime
   if (entry.resume) {
     return { kind: 'resume', token: entry.resume.token, version: entry.resume.version }
   }
-  if (entry.pendingResume) {
+  // A pending resume is dialed at the offer's cell; an entry with neither has nowhere to dial.
+  if (entry.pendingResume && entry.offer) {
     return { kind: 'pending-resume', token: entry.pendingResume.token }
   }
   const invite = entry.offer?.relay
@@ -112,7 +113,10 @@ function openRelayRuntimeChannel(
   // Read again for each dial: the director may have named another cell since.
   const cell = () => {
     const current = config.store.entry() ?? entry
-    return current.resume?.relay ?? current.offer!.relay
+    // The dial's own entry names a cell (credentialToDial), should the current one have none.
+    return (
+      current.resume?.relay ?? current.offer?.relay ?? entry.resume?.relay ?? entry.offer!.relay
+    )
   }
   const credential = relayLinkCredential({
     keeper: config.credentialKeeper,

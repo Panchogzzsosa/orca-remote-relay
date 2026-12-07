@@ -27,3 +27,6 @@ export type SavedRelaySecondFactorResult =
   | { ok: true }
   | { ok: false; state: 'required' | 'locked'; invalidCode?: true }
   | { ok: false; state: 'failed'; message: string }
+
+/** A relay pairing failure's errorCode: the access link is spent, so the owner must make a new one. */
+export const RELAY_LINK_SPENT_ERROR_CODE = 'relay-link-spent'

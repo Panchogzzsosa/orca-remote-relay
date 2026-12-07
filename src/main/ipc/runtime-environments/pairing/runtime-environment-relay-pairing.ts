@@ -13,9 +13,10 @@ import {
   pairedRuntimeConnectionFromOffer,
   type PairedRuntimeConnection
 } from '../../../../shared/remote-runtime/pairing/paired-runtime-connection'
-import type {
-  RelayPairingCodeRequired,
-  RelayPairingResult
+import {
+  RELAY_LINK_SPENT_ERROR_CODE,
+  type RelayPairingCodeRequired,
+  type RelayPairingResult
 } from '../../../../shared/remote-runtime/pairing/relay-pairing-contract'
 import {
   verifyRemotePairingRuntimeStatus,
@@ -32,8 +33,9 @@ const CALL_TIMEOUT_MS = 15_000
 /** A Relay connection opened for one pairing attempt. */
 export type RelayPairingLink = {
   link: RemoteRuntimeOneLink
-  /** Gives the connection's Relay credential to the exchanged token, then closes it. */
-  handOver: (exchanged: PairedRuntimeConnection) => Promise<void>
+  /** Gives the connection's Relay credential to the exchanged token, then closes it. False when
+   *  the host pushed none in time: nothing is handed over, and nothing may be saved. */
+  handOver: (exchanged: PairedRuntimeConnection) => Promise<boolean>
   close: () => void
 }
 
@@ -158,6 +160,7 @@ export class RelayPairingAttempts {
     runtimeStatus: RuntimeStatus
   ): Promise<RelayPairingResult> {
     let pairingCode = encodePairingOffer(attempt.offer)
+    let handedOver = false
     try {
       // The direct path's call shape (runtime-environment-pairing-verification.ts); it rides this
       // attempt's one link, and a failure returns the code unchanged.
@@ -168,12 +171,17 @@ export class RelayPairingAttempts {
       })
       const exchanged = parsePairingCode(pairingCode)
       if (exchanged) {
-        await attempt.opened.handOver(pairedRuntimeConnectionFromOffer(exchanged))
+        handedOver = await attempt.opened.handOver(pairedRuntimeConnectionFromOffer(exchanged))
       }
     } catch {
-      // Handing over the credential is best effort: the saved server pairs again if it fails.
+      handedOver = false
     } finally {
       this.drop(attemptId)
+    }
+    // Without a resume credential the saved server could never dial again, and the link is spent:
+    // save nothing, and send the owner for a new link.
+    if (!handedOver) {
+      return handOverFailed()
     }
     return await this.deps.save({
       name: attempt.name,
@@ -243,11 +251,15 @@ function codeRequired(
 }
 
 // Fixed copy: a transport error's text may name the Relay endpoint, which carries the invite (R16-6).
+// A relay access link is spent once dialed, so each failure sends the owner for a new link; the
+// renderer shows its own translated text for RELAY_LINK_SPENT_ERROR_CODE.
 function connectionFailure(): RemotePairingFailure {
   return {
     ok: false,
     kind: 'connection-interrupted',
-    message: 'The connection to the other computer over Relay was interrupted.'
+    errorCode: RELAY_LINK_SPENT_ERROR_CODE,
+    message:
+      'The connection to the other computer over Relay was interrupted. Ask its owner for a new access link.'
   }
 }
 
@@ -255,7 +267,19 @@ function attemptEnded(): RemotePairingFailure {
   return {
     ok: false,
     kind: 'access-link-invalid',
-    message: 'This pairing attempt ended. Paste the access link again.'
+    errorCode: RELAY_LINK_SPENT_ERROR_CODE,
+    message:
+      'This pairing attempt ended. Ask the owner for a new access link from the other computer.'
+  }
+}
+
+function handOverFailed(): RemotePairingFailure {
+  return {
+    ok: false,
+    kind: 'connection-interrupted',
+    errorCode: RELAY_LINK_SPENT_ERROR_CODE,
+    message:
+      'The other computer didn’t finish setting up the Relay connection, so Orca didn’t save it. Ask its owner for a new access link.'
   }
 }
 

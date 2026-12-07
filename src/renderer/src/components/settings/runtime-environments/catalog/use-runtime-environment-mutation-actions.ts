@@ -11,7 +11,10 @@ import { forgetCachedRuntimeHostDetails } from './use-runtime-environment-catalo
 import type { RuntimeHostAccessFailure } from '../../../runtime-access/RuntimeHostAccessFailureAlert'
 import { warnWslHostServerStop } from '../../../sidebar/host-lifecycle/wsl-host-removal'
 import { parseRelayAccessLink } from '../../../../../../shared/remote-runtime/pairing/remote-pairing-address'
-import type { RelayPairingResult } from '../../../../../../shared/remote-runtime/pairing/relay-pairing-contract'
+import {
+  RELAY_LINK_SPENT_ERROR_CODE,
+  type RelayPairingResult
+} from '../../../../../../shared/remote-runtime/pairing/relay-pairing-contract'
 import type { VerifyAndAddRuntimeEnvironmentResult } from '../../../../../../shared/remote-runtime/pairing/remote-pairing-verification'
 
 /** A relay link's pairing waiting for the owner's code; never holds the link, ticket or code. */
@@ -154,9 +157,10 @@ export function useRuntimeEnvironmentMutationActions({
   const relayPairingInterrupted = (): VerifyAndAddRuntimeEnvironmentResult => ({
     ok: false,
     kind: 'connection-interrupted',
+    errorCode: RELAY_LINK_SPENT_ERROR_CODE,
     message: t(
       'auto.components.settings.RuntimeEnvironmentsPane.relayPairingFailed',
-      'Could not finish pairing over Relay. Paste the access link again.'
+      'Could not finish pairing over Relay. Ask the owner for a new access link from the other computer.'
     )
   })
 

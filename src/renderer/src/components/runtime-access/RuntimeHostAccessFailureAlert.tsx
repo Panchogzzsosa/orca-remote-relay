@@ -6,6 +6,7 @@ import { translate } from '@/i18n/i18n'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { translateRemotePairingFailureDescription } from '@/lib/remote-pairing/remote-pairing-copy'
 import { remoteServerPairingFailureMessage } from '@/lib/remote-pairing/remote-server-pairing-error-copy'
+import { RELAY_LINK_SPENT_ERROR_CODE } from '../../../../shared/remote-runtime/pairing/relay-pairing-contract'
 
 export type RuntimeHostAccessFailure = Omit<RemotePairingFailure, 'ok'>
 
@@ -46,6 +47,23 @@ function failureTitle(kind: RemotePairingFailureKind, t: Translate = translate):
   }
 }
 
+function failureDescription(
+  failure: RuntimeHostAccessFailure,
+  endpoint: string | null,
+  t: Translate
+): string {
+  // A relay access link is spent once dialed: only a new one from the other computer can pair.
+  if (failure.errorCode === RELAY_LINK_SPENT_ERROR_CODE) {
+    return t(
+      'auto.components.settings.RuntimeHostAccessForm.relayLinkSpentHelp',
+      'This access link can’t be used again. Ask the owner to make a new link on the other computer, then paste it here.'
+    )
+  }
+  return failure.kind === 'environment-save-failed'
+    ? remoteServerPairingFailureMessage(failure)
+    : translateRemotePairingFailureDescription(failure.kind, endpoint, t)
+}
+
 export function RuntimeHostAccessFailureAlert({
   id,
   failure,
@@ -59,11 +77,7 @@ export function RuntimeHostAccessFailureAlert({
   return (
     <div id={id} role="alert" className="space-y-1 rounded-md border border-destructive/50 p-3">
       <div className="text-sm font-medium text-destructive">{failureTitle(failure.kind, t)}</div>
-      <p className="text-xs text-muted-foreground">
-        {failure.kind === 'environment-save-failed'
-          ? remoteServerPairingFailureMessage(failure)
-          : translateRemotePairingFailureDescription(failure.kind, endpoint, t)}
-      </p>
+      <p className="text-xs text-muted-foreground">{failureDescription(failure, endpoint, t)}</p>
     </div>
   )
 }
