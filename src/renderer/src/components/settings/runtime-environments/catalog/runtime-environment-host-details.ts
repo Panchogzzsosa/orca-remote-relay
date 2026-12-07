@@ -28,6 +28,8 @@ export type RuntimeHostDetails = {
   remoteControl?: RuntimeStatus['remoteControl'] | null
   compatibility: RuntimeCompatVerdict | null
   error: string | null
+  /** The refusal's code, when the probe got one (a relay server waiting for a code, R16-13). */
+  errorCode?: string
 }
 
 function isTransportConnected(details: RuntimeHostDetails): boolean {

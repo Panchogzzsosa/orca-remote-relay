@@ -69,7 +69,10 @@ function credentialToDial(entry: SharedHostLinkEntry, now: number): RelayRuntime
     return { kind: 'pending-resume', token: entry.pendingResume.token }
   }
   const invite = entry.offer?.relay
-  return invite && invite.inviteExpiresAt > now && invite.inviteToken !== entry.refusedInvite
+  // A null expiry: the client sets no limit, and the cell refuses a spent or expired invite.
+  return invite &&
+    (invite.inviteExpiresAt === null || invite.inviteExpiresAt > now) &&
+    invite.inviteToken !== entry.refusedInvite
     ? { kind: 'invite', inviteToken: invite.inviteToken }
     : null
 }
@@ -281,13 +284,19 @@ export function runtimeRelayLinkEntry(
   connection: PairedRuntimeConnection
 ): SharedHostLinkEntry | null {
   const reach = parseRuntimeRelayEndpoint(connection.endpoint)
-  return reach && connection.pairedDeviceId
-    ? {
-        offer: {
-          relay: reach,
-          hostPublicKeyB64: connection.hostPublicKeyB64,
-          deviceId: connection.pairedDeviceId
-        }
-      }
-    : null
+  if (!reach?.inviteToken || reach.inviteExpiresAt === undefined || !connection.pairedDeviceId) {
+    return null
+  }
+  return {
+    offer: {
+      relay: {
+        cellUrl: reach.cellUrl,
+        relayHostId: reach.relayHostId,
+        inviteToken: reach.inviteToken,
+        inviteExpiresAt: reach.inviteExpiresAt
+      },
+      hostPublicKeyB64: connection.hostPublicKeyB64,
+      deviceId: connection.pairedDeviceId
+    }
+  }
 }

@@ -6,7 +6,8 @@ export const RELAY_PAIRING_CHANNELS = {
   available: 'runtimeEnvironments:relayPairingAvailable',
   start: 'runtimeEnvironments:startRelayPairing',
   submitCode: 'runtimeEnvironments:submitRelayPairingCode',
-  cancel: 'runtimeEnvironments:cancelRelayPairing'
+  cancel: 'runtimeEnvironments:cancelRelayPairing',
+  verifySaved: 'runtimeEnvironments:verifySavedRelaySecondFactor'
 } as const
 
 /** The server waits for the owner's authenticator code before it pairs. */
@@ -20,3 +21,9 @@ export type RelayPairingCodeRequired = {
 }
 
 export type RelayPairingResult = VerifyAndAddRuntimeEnvironmentResult | RelayPairingCodeRequired
+
+/** A saved relay server's code (R16-13): it passed and the server redials, or the prompt stays. */
+export type SavedRelaySecondFactorResult =
+  | { ok: true }
+  | { ok: false; state: 'required' | 'locked'; invalidCode?: true }
+  | { ok: false; state: 'failed'; message: string }

@@ -17,6 +17,11 @@ import {
 import type { RelayPairingResult } from '../../../../shared/remote-runtime/pairing/relay-pairing-contract'
 import type { RelayPairingAttempts } from './runtime-environment-relay-pairing'
 import {
+  encodePairingOffer,
+  parsePairingCode
+} from '../../../../shared/remote-runtime/pairing/pairing'
+import { sealRelayToken } from '../../../../shared/remote-runtime/pairing/relay-token-seal'
+import {
   verifyRemotePairingRuntimeStatus,
   type RemotePairingFailure,
   type VerifyAndAddRuntimeEnvironmentResult
@@ -151,6 +156,26 @@ export async function saveVerifiedPairing(
   }
 }
 
+/** A relay pairing's save: its token sealed by the system keyring, or no save at all (R16-12). */
+export async function saveVerifiedRelayPairing(
+  userDataPath: string,
+  args: { name: string; pairingCode: string; runtimeStatus: RuntimeStatus }
+): Promise<VerifyAndAddRuntimeEnvironmentResult> {
+  const offer = parsePairingCode(args.pairingCode)
+  if (!offer) {
+    return pairingSaveFailure(null, 'hostSaveFailed')
+  }
+  let pairingCode: string
+  try {
+    pairingCode = encodePairingOffer({ ...offer, deviceToken: sealRelayToken(offer.deviceToken) })
+  } catch (error) {
+    return error instanceof RemoteRuntimeClientError
+      ? { ok: false, kind: 'environment-save-failed', message: error.message }
+      : pairingSaveFailure(null, 'hostSaveFailed')
+  }
+  return await saveVerifiedPairing(userDataPath, { ...args, pairingCode })
+}
+
 /** A relay access link (dev builds, Relay test switch): its pairing waits for the code (R16-2). */
 export async function startRelayPairingFromAccessLink(
   attempts: RelayPairingAttempts,
@@ -160,7 +185,11 @@ export async function startRelayPairingFromAccessLink(
   if (!parsed?.ok) {
     return invalidAccessLinkResult()
   }
-  return await attempts.start({ name: args.name, offer: relayAccessLinkOffer(parsed.value) })
+  return await attempts.start({
+    name: args.name,
+    offer: relayAccessLinkOffer(parsed.value),
+    inviteToken: parsed.value.relay.inviteToken
+  })
 }
 
 /** Replace pairing only after verifying the saved host key; invalid or foreign links leave it untouched. */

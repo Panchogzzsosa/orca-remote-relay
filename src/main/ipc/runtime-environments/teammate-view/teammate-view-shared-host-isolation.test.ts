@@ -125,7 +125,7 @@ it('never stamps sharedHost: true on published or reload-replayed snapshots for 
         relayHostId: reach.relayHostId,
         e2eeFraming: 2,
         inviteToken: RELAY_TEST_INVITE,
-        inviteExpiresAt: reach.inviteExpiresAt
+        inviteExpiresAt: reach.inviteExpiresAt ?? 4_102_444_800_000 // the fixture's endpoint names one
       },
       hostPublicKeyB64: host.connection.hostPublicKeyB64,
       deviceId: shareDevice.deviceId

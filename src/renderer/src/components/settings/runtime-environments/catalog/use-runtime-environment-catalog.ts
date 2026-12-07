@@ -10,7 +10,7 @@ import {
 import { toast } from 'sonner'
 import { useMountedRef } from '@/hooks/useMountedRef'
 import { translate } from '@/i18n/i18n'
-import { unwrapRuntimeRpcResult } from '@/runtime/rpc/calls/runtime-rpc-result'
+import { RuntimeRpcCallError, unwrapRuntimeRpcResult } from '@/runtime/rpc/calls/runtime-rpc-result'
 import { extractRuntimeTransportDiagnostics } from '@/runtime/hosts/connections/runtime-status-probe-diagnostics'
 import { useAppStore } from '@/store/index'
 import {
@@ -150,7 +150,8 @@ export function useRuntimeEnvironmentCatalog(): RuntimeEnvironmentCatalog {
                     runtimeStatus: null,
                     remoteControl: remoteControl ?? null,
                     compatibility: null,
-                    error: error instanceof Error ? error.message : String(error)
+                    error: error instanceof Error ? error.message : String(error),
+                    ...(error instanceof RuntimeRpcCallError ? { errorCode: error.code } : {})
                   }
                 }))
               }

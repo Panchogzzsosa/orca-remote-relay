@@ -1,7 +1,7 @@
 import { useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { toast } from 'sonner'
 import { useTranslate } from '@/i18n/use-translate'
-import { unwrapRuntimeRpcResult } from '@/runtime/rpc/calls/runtime-rpc-result'
+import { RuntimeRpcCallError, unwrapRuntimeRpcResult } from '@/runtime/rpc/calls/runtime-rpc-result'
 import { extractRuntimeTransportDiagnostics } from '@/runtime/hosts/connections/runtime-status-probe-diagnostics'
 import { useAppStore } from '@/store/index'
 
@@ -141,7 +141,8 @@ export function useRuntimeEnvironmentConnectionActions({
             runtimeStatus: null,
             remoteControl: remoteControl ?? null,
             compatibility: null,
-            error: message
+            error: message,
+            ...(error instanceof RuntimeRpcCallError ? { errorCode: error.code } : {})
           }
         }))
         setSwitchError(message)

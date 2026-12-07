@@ -38,7 +38,8 @@ export type RelayPairingLink = {
 }
 
 type RelayPairingDeps = {
-  open: (connection: PairedRuntimeConnection) => RelayPairingLink
+  /** Dials the link's invite at its cell; the invite stays with the attempt, never saved. */
+  open: (connection: PairedRuntimeConnection, inviteToken: string) => RelayPairingLink
   save: (args: {
     name: string
     pairingCode: string
@@ -71,14 +72,18 @@ export class RelayPairingAttempts {
   }
 
   /** `offer` is the link as an offer: its endpoint is the Relay reach, its token the ticket. */
-  async start(args: { name: string; offer: PairingOffer }): Promise<RelayPairingResult> {
+  async start(args: {
+    name: string
+    offer: PairingOffer
+    inviteToken: string
+  }): Promise<RelayPairingResult> {
     // One attempt at a time: a new paste ends any earlier one and its ticket.
     for (const earlier of Array.from(this.attempts.keys())) {
       this.drop(earlier)
     }
     const attemptId = (this.deps.newId ?? randomUUID)()
     const connection = pairedRuntimeConnectionFromOffer(args.offer)
-    const opened = this.deps.open(connection)
+    const opened = this.deps.open(connection, args.inviteToken)
     setRemoteRuntimeOneLink(oneLinkOwner(attemptId), connection, () => opened.link)
     const attempt: PendingAttempt = {
       name: args.name,
@@ -195,7 +200,7 @@ function dropLink(attemptId: string, opened: RelayPairingLink): void {
   opened.close()
 }
 
-async function callOnLink<TResult>(
+export async function callOnLink<TResult>(
   link: RemoteRuntimeOneLink,
   method: string,
   params: unknown
@@ -215,11 +220,11 @@ async function callOnLink<TResult>(
 }
 
 /** The host refuses every call during a lock (second-factor-gate.ts), and closes with 4001 'locked'. */
-function refusedAsLocked(response: RuntimeRpcResponse<unknown>): boolean {
+export function refusedAsLocked(response: RuntimeRpcResponse<unknown>): boolean {
   return !response.ok && response.error.code === 'locked'
 }
 
-function verifyVerdict(result: unknown): 'ok' | 'invalid-code' | 'locked' | 'unavailable' {
+export function verifyVerdict(result: unknown): 'ok' | 'invalid-code' | 'locked' | 'unavailable' {
   if (typeof result !== 'object' || result === null || !('ok' in result)) {
     return 'unavailable'
   }

@@ -15902,7 +15902,10 @@
           "locked": "Too many wrong codes. Try again in {{time}}.",
           "invalid": "That code is not right. Check the app and try again.",
           "cancel": "Cancel",
-          "verify": "Verify"
+          "verify": "Verify",
+          "savedFailed": "Could not reach the other computer over Relay. Try again.",
+          "enterCode": "Enter code…",
+          "savedDescription": "This server asks for a new code from your authenticator app before it reconnects."
         }
       },
       "right": {

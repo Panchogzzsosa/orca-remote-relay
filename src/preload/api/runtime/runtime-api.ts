@@ -1,4 +1,7 @@
-import type { RelayPairingResult } from '../../../shared/remote-runtime/pairing/relay-pairing-contract'
+import type {
+  RelayPairingResult,
+  SavedRelaySecondFactorResult
+} from '../../../shared/remote-runtime/pairing/relay-pairing-contract'
 import type { RelayedWslHostMachine } from '../../../shared/remote-runtime/relay/relayed-wsl-host-view'
 import type {
   RendererStatusPublication,
@@ -128,6 +131,11 @@ export type RuntimeApi = {
       start: (args: { name: string; pairingCode: string }) => Promise<RelayPairingResult>
       submitCode: (args: { attemptId: string; code: string }) => Promise<RelayPairingResult>
       cancel: (args: { attemptId: string }) => Promise<void>
+      /** A saved relay server's code; on a pass its link redials. */
+      verifySaved: (args: {
+        selector: string
+        code: string
+      }) => Promise<SavedRelaySecondFactorResult>
     }
     /** Replaces a revoked pairing in place; refuses a link for a different server. */
     repairFromPairingCode: (args: {

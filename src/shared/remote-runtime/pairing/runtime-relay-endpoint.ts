@@ -45,8 +45,9 @@ const RuntimeRelayReachSchema = lazyZodSchema(() =>
   z.object({
     cellUrl: PAIRING_RELAY_OFFER_FIELDS.cellUrl,
     relayHostId: PAIRING_RELAY_OFFER_FIELDS.relayHostId,
-    inviteToken: PAIRING_RELAY_OFFER_FIELDS.inviteToken,
-    inviteExpiresAt: z.number().int(),
+    // Absent for a relay access link's pairing: its invite is dialed once and never saved (R16-12).
+    inviteToken: PAIRING_RELAY_OFFER_FIELDS.inviteToken.optional(),
+    inviteExpiresAt: z.number().int().optional(),
     // Where the client asks for the host's current cell when the one it knows stops answering.
     directorUrl: PAIRING_RELAY_OFFER_FIELDS.directorUrl.optional(),
     assignmentEpoch: PAIRING_RELAY_OFFER_FIELDS.assignmentEpoch.optional()
@@ -119,17 +120,12 @@ export function withTestRelayReach(pairingCode: string): string {
   })
 }
 
-// A relay access link names no invite expiry: the client never refuses its invite on time, and
-// the cell refuses it once spent or expired (R16-11).
-const CELL_ENFORCED_INVITE_EXPIRY = Number.MAX_SAFE_INTEGER
-
-/** A relay access link as the offer it pairs with: its cell is the endpoint, its ticket the token. */
+/** A relay access link as the offer it pairs with: its cell is the endpoint, its ticket the token.
+ *  The endpoint keeps no invite; the attempt dials it from the link itself. */
 export function relayAccessLinkOffer(link: ParsedRelayAccessLink): PairingOffer {
   const reach: RuntimeRelayReach = {
     cellUrl: link.relay.cellUrl,
     relayHostId: link.relay.relayHostId,
-    inviteToken: link.relay.inviteToken,
-    inviteExpiresAt: CELL_ENFORCED_INVITE_EXPIRY,
     directorUrl: link.relay.directorUrl
   }
   return {

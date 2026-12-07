@@ -8,6 +8,7 @@ export const RUNTIME_ENVIRONMENT_HANDLER_CHANNELS = [
   'runtimeEnvironments:startRelayPairing',
   'runtimeEnvironments:submitRelayPairingCode',
   'runtimeEnvironments:cancelRelayPairing',
+  'runtimeEnvironments:verifySavedRelaySecondFactor',
   'runtimeEnvironments:resolve',
   'runtimeEnvironments:bindTeammateView',
   'runtimeEnvironments:remove',

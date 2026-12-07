@@ -100,7 +100,9 @@ describe('relay pairing exchanges the ticket only after the code (R16-5)', () =>
     })
     const methods = (): string[] => host.calls.map((call) => call.method)
 
-    expect(await attempts.start({ name: 'Mac', offer: OFFER })).toEqual({
+    expect(
+      await attempts.start({ name: 'Mac', offer: OFFER, inviteToken: 'I'.repeat(43) })
+    ).toEqual({
       ok: false,
       kind: 'second-factor',
       attemptId: 'attempt-1',
@@ -145,7 +147,7 @@ describe('relay pairing exchanges the ticket only after the code (R16-5)', () =>
       save: async () => ({ ok: false, kind: 'environment-save-failed', message: 'unused' }),
       newId: () => 'attempt-2'
     })
-    await attempts.start({ name: 'Mac', offer: OFFER })
+    await attempts.start({ name: 'Mac', offer: OFFER, inviteToken: 'I'.repeat(43) })
     attempts.cancel('attempt-2')
     expect(attempts.pendingCount()).toBe(0)
     expect(remoteRuntimeOneLinkFor(pairedRuntimeConnectionFromOffer(OFFER))).toBeNull()

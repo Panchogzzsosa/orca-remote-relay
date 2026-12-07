@@ -21,7 +21,13 @@ export type SharedHostLink = 'live' | 'connecting' | 'offline' | 'unpaired'
 export type SharedHostLinkEntry = {
   // The host's latest offer: its key and this device's id there, and a relay invite while unexpired.
   offer?: {
-    relay: { cellUrl: string; relayHostId: string; inviteToken: string; inviteExpiresAt: number }
+    relay: {
+      cellUrl: string
+      relayHostId: string
+      inviteToken: string
+      /** Null: no client-side expiry (a relay access link's); the cell enforces it. */
+      inviteExpiresAt: number | null
+    }
     hostPublicKeyB64: string
     deviceId: string
   }

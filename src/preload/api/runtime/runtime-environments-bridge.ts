@@ -1,6 +1,7 @@
 import {
   RELAY_PAIRING_CHANNELS,
-  type RelayPairingResult
+  type RelayPairingResult,
+  type SavedRelaySecondFactorResult
 } from '../../../shared/remote-runtime/pairing/relay-pairing-contract'
 import type { RelayedWslHostMachine } from '../../../shared/remote-runtime/relay/relayed-wsl-host-view'
 import { ipcRenderer } from 'electron'
@@ -76,7 +77,12 @@ export const runtimeEnvironmentsApi = {
     submitCode: (args: { attemptId: string; code: string }): Promise<RelayPairingResult> =>
       ipcRenderer.invoke(RELAY_PAIRING_CHANNELS.submitCode, args),
     cancel: (args: { attemptId: string }): Promise<void> =>
-      ipcRenderer.invoke(RELAY_PAIRING_CHANNELS.cancel, args)
+      ipcRenderer.invoke(RELAY_PAIRING_CHANNELS.cancel, args),
+    verifySaved: (args: {
+      selector: string
+      code: string
+    }): Promise<SavedRelaySecondFactorResult> =>
+      ipcRenderer.invoke(RELAY_PAIRING_CHANNELS.verifySaved, args)
   },
   repairFromPairingCode: (args: {
     selector: string

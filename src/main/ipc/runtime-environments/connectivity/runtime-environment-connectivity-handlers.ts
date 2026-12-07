@@ -3,6 +3,7 @@ import { parseRelayedWslHostEnvironmentId } from '../../../../shared/remote-runt
 import { listRelayedWslHosts } from '../relayed-wsl/relayed-wsl-host-list'
 import { withTestRelayReach } from '../../../../shared/remote-runtime/pairing/runtime-relay-endpoint'
 import { clearRelayDialHolds } from '../connections/runtime-environment-relay-link'
+import { secondFactorHoldResponse } from '../connections/runtime-environment-second-factor-hold'
 import { ipcMain } from 'electron'
 import {
   bindPairedTeammateView,
@@ -172,6 +173,11 @@ export function registerRuntimeEnvironmentConnectivityHandlers({
         return ended
       }
       const environment = await resolveEnvironment(getUserDataPath(), args.selector)
+      // A relay server waiting for its owner's code stays held until the prompt's verify passes.
+      const held = secondFactorHoldResponse(environment.id)
+      if (held) {
+        return held
+      }
       assertWslHostReachable(environment)
       clearRuntimeEnvironmentManualDisconnect(environment.id)
       noteRuntimeEnvironmentConnectRequested(environment.id)
@@ -218,6 +224,10 @@ function registerPassiveStatusHandler(getUserDataPath: () => string): void {
       const environment = await resolveEnvironment(getUserDataPath(), args.selector)
       if (isRuntimeEnvironmentManuallyDisconnected(environment.id)) {
         return manuallyDisconnectedResponse(environment)
+      }
+      const held = secondFactorHoldResponse(environment.id)
+      if (held) {
+        return held
       }
       const response = await getRuntimeEnvironmentStatus(
         getUserDataPath(),

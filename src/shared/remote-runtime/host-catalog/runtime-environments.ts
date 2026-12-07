@@ -1,3 +1,4 @@
+import { openRelayToken } from '../pairing/relay-token-seal'
 import '../pairing/pairing'
 import { pairedTeammateViewAuth } from '../pairing/paired-teammate-views'
 import { PAIRING_OFFER_VERSION, type PairingOffer } from '../pairing/mobile-relay-pairing-offer'
@@ -183,7 +184,7 @@ export function getPreferredPairedRuntimeConnection(
     sharedHostConnection(endpoint, environment.pairedDeviceId) ??
     pairedRuntimeConnectionFromOffer({
       endpoint: endpoint.endpoint,
-      deviceToken: endpoint.deviceToken,
+      deviceToken: openRelayToken(endpoint.deviceToken),
       publicKeyB64: endpoint.publicKeyB64,
       pairedDeviceId: environment.pairedDeviceId
     })
@@ -199,7 +200,7 @@ export function getPreferredPairingOffer(environment: PreferredEndpointSource): 
   return {
     v: PAIRING_OFFER_VERSION,
     endpoint: endpoint.endpoint,
-    deviceToken: endpoint.deviceToken,
+    deviceToken: openRelayToken(endpoint.deviceToken),
     publicKeyB64: endpoint.publicKeyB64,
     ...(environment.pairedDeviceId ? { pairedDeviceId: environment.pairedDeviceId } : {})
   }

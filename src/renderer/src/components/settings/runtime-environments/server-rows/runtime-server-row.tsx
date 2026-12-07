@@ -1,3 +1,4 @@
+import { SavedRelaySecondFactorAction } from '../remote-access/SavedRelaySecondFactorAction'
 import { useRef, useState } from 'react'
 import {
   getOrcadSshDeployment,
@@ -24,7 +25,7 @@ import {
 import { RuntimeRepairDialog } from '../../../runtime-access/RuntimeRepairDialog'
 import { RuntimeServerRowDetails } from './runtime-server-row-details'
 import { RuntimeServerRowMenuItems } from './runtime-server-row-menu'
-import { useRuntimeServerRowState } from './runtime-server-row-state'
+import { runtimeServerRowPrimary, useRuntimeServerRowState } from './runtime-server-row-state'
 import {
   ServerListRow,
   ServerRowDetailsToggle,
@@ -129,24 +130,12 @@ export function RuntimeServerRow({
   const sshAccess = environment.sshAccess
   const pendingSshAccess = environment.pendingSshAccessOperation
 
-  // Connected transport with no runtime answer needs a fresh probe.
-  const needsRecheck =
-    row.connectionState === 'runtime-unavailable' ||
-    row.connectionState === 'workspace-window-closed'
-  // Updates live in the row menu and the list's Update all, so the row keeps only recovery actions.
-  const primary: 'managed' | 'repair' | 'connect' | 'retry' | 'recheck' | null =
-    managed && managedServerHasPrimaryAction(managed)
-      ? 'managed'
-      : row.accessRevoked && repairable
-        ? 'repair'
-        : // Do not race the unanswered initial probe with Connect.
-          !row.isReachable && canConnect && row.connectionState !== 'checking'
-          ? row.probeFailed
-            ? 'retry'
-            : 'connect'
-          : needsRecheck && onRecheck
-            ? 'recheck'
-            : null
+  const primary = runtimeServerRowPrimary(row, {
+    managedAction: Boolean(managed && managedServerHasPrimaryAction(managed)),
+    repairable,
+    canConnect,
+    canRecheck: Boolean(onRecheck)
+  })
 
   const status: ServerRowStatus = getRuntimeServerStatusIndicator(
     {
@@ -264,6 +253,13 @@ export function RuntimeServerRow({
       >
         {t('auto.components.settings.RuntimeEnvironmentsPane.repair', 'Re-pair…')}
       </Button>
+    ) : primary === 'second-factor' && row.secondFactor ? (
+      <SavedRelaySecondFactorAction
+        environmentId={environment.id}
+        initialState={row.secondFactor}
+        disabled={actionBusy}
+        onVerified={() => onConnect(environment)}
+      />
     ) : primary === 'recheck' ? (
       <Button type="button" variant="ghost" size="xs" onClick={onRecheck} disabled={rechecking}>
         {rechecking ? <LoadingSpinner className="size-3" /> : null}

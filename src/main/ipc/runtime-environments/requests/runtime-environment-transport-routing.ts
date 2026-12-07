@@ -180,7 +180,12 @@ export async function callPairedRuntimeEnvironment(
               { ...call, envelope },
               expected.runtimeId
             )
-            markEnvironmentUsedFromResponse(userDataPath, currentEnvironment.id, response)
+            markEnvironmentUsedFromResponse(
+              userDataPath,
+              currentEnvironment.id,
+              response,
+              pairedConnection.endpoint
+            )
             return response
           }
           if (
@@ -196,7 +201,12 @@ export async function callPairedRuntimeEnvironment(
               effectiveTimeoutMs,
               options?.signal
             )
-            markEnvironmentUsedFromResponse(userDataPath, currentEnvironment.id, response)
+            markEnvironmentUsedFromResponse(
+              userDataPath,
+              currentEnvironment.id,
+              response,
+              pairedConnection.endpoint
+            )
             return response
           }
           if (shouldRouteCallBySupport(method, currentEnvironment.id)) {
@@ -222,7 +232,12 @@ export async function callPairedRuntimeEnvironment(
             options?.prepareRequest,
             options?.prepareGuard
           )
-          markEnvironmentUsedFromResponse(userDataPath, currentEnvironment.id, response)
+          markEnvironmentUsedFromResponse(
+            userDataPath,
+            currentEnvironment.id,
+            response,
+            pairedConnection.endpoint
+          )
           return response
         }, options?.wake === true),
       options?.signal,

@@ -40,6 +40,16 @@ export type RuntimeServerRowState = {
   descriptorStatus: RuntimeStatus | null | undefined
   hostDescriptorText: string | null
   title: string
+  /** A relay server waiting for the owner's authenticator code (R16-13). */
+  secondFactor: 'required' | 'locked' | null
+}
+
+function secondFactorOf(errorCode: string | undefined): 'required' | 'locked' | null {
+  return errorCode === 'second-factor-required' || errorCode === 'second_factor_expired'
+    ? 'required'
+    : errorCode === 'locked' || errorCode === 'second_factor_locked'
+      ? 'locked'
+      : null
 }
 
 const selectEntry = (entry: RuntimeEnvironmentStatus | undefined) => entry
@@ -116,7 +126,8 @@ export function useRuntimeServerRowState(
     serverReplaced,
     descriptorStatus,
     hostDescriptorText: hostDisplay.descriptorLine,
-    title: hostDisplay.title
+    title: hostDisplay.title,
+    secondFactor: isReachable ? null : secondFactorOf(effectiveDetails?.errorCode)
   }
 }
 
@@ -145,4 +156,29 @@ function getRevokedDescription(
     '{{value0}} no longer accepts this computer. Re-pair it with a new access link.',
     { value0: name }
   )
+}
+
+/** The row's one recovery action; updates live in the row menu and the list's Update all. */
+export function runtimeServerRowPrimary(
+  row: RuntimeServerRowState,
+  args: { managedAction: boolean; repairable: boolean; canConnect: boolean; canRecheck: boolean }
+): 'managed' | 'repair' | 'second-factor' | 'connect' | 'retry' | 'recheck' | null {
+  // Connected transport with no runtime answer needs a fresh probe.
+  const needsRecheck =
+    row.connectionState === 'runtime-unavailable' ||
+    row.connectionState === 'workspace-window-closed'
+  if (args.managedAction) {
+    return 'managed'
+  }
+  if (row.accessRevoked && args.repairable) {
+    return 'repair'
+  }
+  if (row.secondFactor) {
+    return 'second-factor'
+  }
+  // Do not race the unanswered initial probe with Connect.
+  if (!row.isReachable && args.canConnect && row.connectionState !== 'checking') {
+    return row.probeFailed ? 'retry' : 'connect'
+  }
+  return needsRecheck && args.canRecheck ? 'recheck' : null
 }
