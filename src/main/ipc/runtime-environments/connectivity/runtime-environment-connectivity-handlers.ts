@@ -3,6 +3,7 @@ import { parseRelayedWslHostEnvironmentId } from '../../../../shared/remote-runt
 import { listRelayedWslHosts } from '../relayed-wsl/relayed-wsl-host-list'
 import { withTestRelayReach } from '../../../../shared/remote-runtime/pairing/runtime-relay-endpoint'
 import { clearRelayDialHolds } from '../connections/runtime-environment-relay-link'
+import { sealedRelayPairingCode } from '../pairing/runtime-environment-relay-pairing-code-seal'
 import { secondFactorHoldResponse } from '../connections/runtime-environment-second-factor-hold'
 import { ipcMain } from 'electron'
 import {
@@ -107,7 +108,8 @@ export function registerRuntimeEnvironmentConnectivityHandlers({
       // An unverified code must not replace a working pairing.
       const environment = await addEnvironmentFromPairingCode(getUserDataPath(), {
         ...args,
-        pairingCode: withTestRelayReach(args.pairingCode)
+        // A relay token is saved only sealed; without a keyring this refuses the save (R16-12).
+        pairingCode: sealedRelayPairingCode(withTestRelayReach(args.pairingCode))
       })
       clearRuntimeEnvironmentManualDisconnect(environment.id)
       return { environment: redactRuntimeEnvironment(environment) }
