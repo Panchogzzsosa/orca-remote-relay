@@ -14,15 +14,17 @@ const SECOND_FACTOR_CLOSE_ERRORS = {
 
 export type SecondFactorCloseReason = keyof typeof SECOND_FACTOR_CLOSE_ERRORS
 
+function isSecondFactorCloseReason(text: string): text is SecondFactorCloseReason {
+  return Object.hasOwn(SECOND_FACTOR_CLOSE_ERRORS, text)
+}
+
 /** Close reasons are free text: only an exact known reason on 4001 counts. */
 export function secondFactorCloseReason(
   code: number,
   reason: string | { toString(): string }
 ): SecondFactorCloseReason | null {
   const text = typeof reason === 'string' ? reason : reason.toString()
-  return code === SECOND_FACTOR_CLOSE_CODE && Object.hasOwn(SECOND_FACTOR_CLOSE_ERRORS, text)
-    ? (text as SecondFactorCloseReason)
-    : null
+  return code === SECOND_FACTOR_CLOSE_CODE && isSecondFactorCloseReason(text) ? text : null
 }
 
 export function secondFactorClosedError(reason: SecondFactorCloseReason): RemoteRuntimeClientError {

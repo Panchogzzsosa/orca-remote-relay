@@ -167,15 +167,13 @@ export function useRuntimeEnvironmentMutationActions({
       return
     }
     setIsSaving(true)
-    try {
-      const result = await relayPairing
-        .submitCode({ attemptId: pending.attemptId, code })
-        .catch(() => relayPairingInterrupted())
-      await applyRelayPairingResult(result)
-    } finally {
-      if (mountedRef.current) {
-        setIsSaving(false)
-      }
+    const result = await relayPairing
+      .submitCode({ attemptId: pending.attemptId, code })
+      .catch(() => relayPairingInterrupted())
+    // finishVerifiedAdd reports its own failures; the busy state still ends.
+    await applyRelayPairingResult(result).catch(() => {})
+    if (mountedRef.current) {
+      setIsSaving(false)
     }
   }
 

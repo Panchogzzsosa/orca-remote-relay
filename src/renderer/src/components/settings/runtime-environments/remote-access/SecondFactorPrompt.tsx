@@ -5,6 +5,7 @@ import { LOCKOUT_MS } from '../../../../../../shared/remote-runtime/pairing/seco
 import { Button } from '../../../ui/button'
 import { Input } from '../../../ui/input'
 import { Label } from '../../../ui/label'
+import { installWindowVisibilityInterval } from '@/lib/window-activity/window-visibility-interval'
 
 export type SecondFactorPromptProps = {
   state: 'required' | 'locked'
@@ -40,8 +41,19 @@ export function SecondFactorPrompt({
     if (lockEndsMs === 0) {
       return
     }
-    const timer = setInterval(() => setNowMs(Date.now()), 1000)
-    return () => clearInterval(timer)
+    // A visible countdown ticks each second while shown, and stops once the lock ends.
+    let uninstall = (): void => {}
+    uninstall = installWindowVisibilityInterval({
+      intervalMs: 1000,
+      run: () => {
+        const now = Date.now()
+        setNowMs(now)
+        if (now >= lockEndsMs) {
+          uninstall()
+        }
+      }
+    })
+    return () => uninstall()
   }, [lockEndsMs])
   // Clamped: the tick clock may lag the moment the lock was first seen by up to a second.
   const remainingMs = Math.min(LOCKOUT_MS, Math.max(0, lockEndsMs - nowMs))
@@ -82,7 +94,7 @@ export function SecondFactorPrompt({
             locked || invalidCode ? 'runtime-server-second-factor-error' : undefined
           }
           onChange={(event) => setCode(event.target.value.replace(/\D/g, ''))}
-          className="font-mono"
+          variant="code"
           autoFocus
         />
         {locked ? (

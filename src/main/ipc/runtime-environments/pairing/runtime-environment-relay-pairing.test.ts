@@ -43,6 +43,14 @@ const STATUS = {
   capabilities: [PAIRING_TICKET_EXCHANGE_RUNTIME_CAPABILITY]
 }
 
+function stringField(params: unknown, name: string): string {
+  const value =
+    typeof params === 'object' && params !== null
+      ? Object.getOwnPropertyDescriptor(params, name)?.value
+      : undefined
+  return typeof value === 'string' ? value : ''
+}
+
 /** The host over the attempt's Relay link: what each call answers, and every call it saw. */
 function hostOverRelay(codes: Record<string, 'ok' | 'invalid-code'>) {
   const calls: { method: string; params: unknown }[] = []
@@ -51,8 +59,9 @@ function hostOverRelay(codes: Record<string, 'ok' | 'invalid-code'>) {
       return STATUS
     }
     if (method === SECOND_FACTOR_VERIFY_METHOD) {
-      const code = (params as { code: string }).code
-      return codes[code] === 'ok' ? { ok: true } : { ok: false, reason: 'invalid-code' }
+      return codes[stringField(params, 'code')] === 'ok'
+        ? { ok: true }
+        : { ok: false, reason: 'invalid-code' }
     }
     return {}
   }
@@ -65,6 +74,7 @@ function hostOverRelay(codes: Record<string, 'ok' | 'invalid-code'>) {
         result: answer(method, params),
         _meta: { runtimeId: 'runtime-1' }
       }
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the stand-in host answers each method with that method's result shape.
       return response as RuntimeRpcResponse<TResult>
     },
     subscribe: () => {
@@ -112,7 +122,7 @@ describe('relay pairing exchanges the ticket only after the code (R16-5)', () =>
       SECOND_FACTOR_VERIFY_METHOD,
       EXCHANGE_PAIRING_TICKET_METHOD
     ])
-    const proposed = (host.calls[3]!.params as { deviceToken: string }).deviceToken
+    const proposed = stringField(host.calls[3]!.params, 'deviceToken')
     expect(saved).toHaveLength(1)
     expect(parsePairingCode(saved[0]!)?.deviceToken).toBe(proposed)
     expect(proposed).not.toBe(TICKET)

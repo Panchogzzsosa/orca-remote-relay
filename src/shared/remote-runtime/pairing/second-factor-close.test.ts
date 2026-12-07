@@ -53,9 +53,9 @@ describe('second-factor close on 4001 (R16-4)', () => {
       const { dialed, outcome } = await dialClosedWith(host, reason)
       expect(dialed).toHaveLength(1)
       expect(outcome).toBeInstanceOf(RemoteRuntimeClientError)
-      expect((outcome as RemoteRuntimeClientError).code).toBe(
-        reason === 'locked' ? 'second_factor_locked' : 'second_factor_expired'
-      )
+      expect(outcome).toMatchObject({
+        code: reason === 'locked' ? 'second_factor_locked' : 'second_factor_expired'
+      })
       expect(offersAes(host)).toBe(true)
     }
   )
