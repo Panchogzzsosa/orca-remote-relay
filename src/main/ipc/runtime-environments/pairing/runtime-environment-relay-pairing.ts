@@ -36,6 +36,8 @@ export type RelayPairingLink = {
   /** Gives the connection's Relay credential to the exchanged token, then closes it. False when
    *  the host pushed none in time: nothing is handed over, and nothing may be saved. */
   handOver: (exchanged: PairedRuntimeConnection) => Promise<boolean>
+  /** Forgets the handed-over credential: its server was not saved (R16-18). */
+  discardHandOver: () => void
   close: () => void
 }
 
@@ -183,11 +185,15 @@ export class RelayPairingAttempts {
     if (!handedOver) {
       return handOverFailed()
     }
-    return await this.deps.save({
+    const saved = await this.deps.save({
       name: attempt.name,
       pairingCode,
       runtimeStatus
     })
+    if (!saved.ok) {
+      attempt.opened.discardHandOver()
+    }
+    return saved
   }
 
   private drop(attemptId: string): void {

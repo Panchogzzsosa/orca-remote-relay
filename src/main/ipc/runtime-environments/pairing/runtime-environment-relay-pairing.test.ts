@@ -6,6 +6,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { relayLinkEntries } from '../connections/runtime-environment-relay-link'
 import { openRelayPairingLink } from '../connections/runtime-environment-relay-pairing-link'
 import { saveVerifiedRelayPairing } from './runtime-environment-pairing-verification'
+import {
+  _resetSecretStoreForTests,
+  setSecretStore
+} from '../../../../shared/secure-storage/secret-store'
+import { resolveEnvironment } from '../../../../shared/remote-runtime/host-store/runtime-environment-store'
+import { getPreferredPairedRuntimeConnection } from '../../../../shared/remote-runtime/host-catalog/runtime-environments'
 import { pairedRuntimeConnectionIdentity } from '../../../../shared/remote-runtime/pairing/paired-runtime-connection'
 import { RELAY_LINK_SPENT_ERROR_CODE } from '../../../../shared/remote-runtime/pairing/relay-pairing-contract'
 import {
@@ -61,11 +67,11 @@ function stringField(params: unknown, name: string): string {
 }
 
 /** The host over the attempt's Relay link: what each call answers, and every call it saw. */
-function hostOverRelay(codes: Record<string, 'ok' | 'invalid-code'>) {
+function hostOverRelay(codes: Record<string, 'ok' | 'invalid-code'>, status: object = STATUS) {
   const calls: { method: string; params: unknown }[] = []
   const answer = (method: string, params: unknown): unknown => {
     if (method === 'status.get') {
-      return STATUS
+      return status
     }
     if (method === SECOND_FACTOR_VERIFY_METHOD) {
       return codes[stringField(params, 'code')] === 'ok'
@@ -94,13 +100,29 @@ function hostOverRelay(codes: Record<string, 'ok' | 'invalid-code'>) {
   return { calls, link }
 }
 
+// A keyring, reversible but unreadable, so a sealed save goes through.
+function installKeyring(): void {
+  const flip = (bytes: Buffer): Buffer => Buffer.from(bytes.map((byte) => byte ^ 0xa5))
+  setSecretStore({
+    isEncryptionAvailable: () => true,
+    encryptString: (text) => flip(Buffer.from(text, 'utf8')),
+    decryptString: (cipher) => flip(cipher).toString('utf8'),
+    describeProtectionGap: () => null
+  })
+}
+
 describe('relay pairing exchanges the ticket only after the code (R16-5)', () => {
   it('sends no exchange before a verify passes, then drops the ticket after the exchange', async () => {
     const host = hostOverRelay({ '123456': 'ok' })
     const saved: string[] = []
     let closed = 0
     const attempts = new RelayPairingAttempts({
-      open: () => ({ link: host.link, handOver: async () => true, close: () => void closed++ }),
+      open: () => ({
+        link: host.link,
+        handOver: async () => true,
+        discardHandOver: () => {},
+        close: () => void closed++
+      }),
       save: async ({ pairingCode }) => {
         saved.push(pairingCode)
         return { ok: false, kind: 'environment-save-failed', message: 'not saved in this test' }
@@ -152,7 +174,12 @@ describe('relay pairing exchanges the ticket only after the code (R16-5)', () =>
   it('drops the ticket on cancel without an exchange', async () => {
     const host = hostOverRelay({})
     const attempts = new RelayPairingAttempts({
-      open: () => ({ link: host.link, handOver: async () => true, close: () => {} }),
+      open: () => ({
+        link: host.link,
+        handOver: async () => true,
+        discardHandOver: () => {},
+        close: () => {}
+      }),
       save: async () => ({ ok: false, kind: 'environment-save-failed', message: 'unused' }),
       newId: () => 'attempt-2'
     })
@@ -168,11 +195,13 @@ describe('a relay pairing whose host pushes no resume credential saves nothing (
   let userDataPath = ''
   afterEach(() => {
     vi.useRealTimers()
+    _resetSecretStoreForTests()
     rmSync(userDataPath, { recursive: true, force: true })
   })
 
   it('times out the handover, then leaves no server, no file and no staged entry', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    installKeyring()
     userDataPath = mkdtempSync(join(tmpdir(), 'orca-relay-handover-'))
     const host = hostOverRelay({ '123456': 'ok' })
     const attempts = new RelayPairingAttempts({
@@ -203,5 +232,46 @@ describe('a relay pairing whose host pushes no resume credential saves nothing (
       )
       expect(relayLinkEntries.get(identity)).toBeUndefined()
     }
+  })
+})
+
+describe('a refused exchange keeps the ticket, and the resume handed to it (R16-17)', () => {
+  let userDataPath = ''
+  afterEach(() => {
+    _resetSecretStoreForTests()
+    rmSync(userDataPath, { recursive: true, force: true })
+  })
+
+  it('saves the server with the resume credential its host pushed', async () => {
+    userDataPath = mkdtempSync(join(tmpdir(), 'orca-relay-fallback-'))
+    installKeyring()
+    // A host without the exchange: the code stays the ticket's (R16-5f).
+    const host = hostOverRelay({ '123456': 'ok' }, { ...STATUS, capabilities: [] })
+    const ticketIdentity = pairedRuntimeConnectionIdentity(pairedRuntimeConnectionFromOffer(OFFER))
+    const resume = {
+      token: 'resume-token',
+      hash: 'resume-hash',
+      version: 1,
+      relay: { cellUrl: 'https://c1.relay.test', relayHostId: 'H'.repeat(16) }
+    }
+    const attempts = new RelayPairingAttempts({
+      open: (connection, inviteToken) => {
+        const opened = openRelayPairingLink(connection, inviteToken)
+        // The host's pushed credential, kept as the store's save keeps it.
+        relayLinkEntries.set(ticketIdentity, { ...relayLinkEntries.get(ticketIdentity), resume })
+        return { ...opened, link: host.link }
+      },
+      save: (args) => saveVerifiedRelayPairing(userDataPath, args),
+      newId: () => 'attempt-4'
+    })
+    await attempts.start({ name: 'Mac', offer: OFFER, inviteToken: 'I'.repeat(43) })
+
+    expect(await attempts.submitCode({ attemptId: 'attempt-4', code: '123456' })).toMatchObject({
+      ok: true
+    })
+    const saved = getPreferredPairedRuntimeConnection(await resolveEnvironment(userDataPath, 'Mac'))
+    expect(pairedRuntimeConnectionIdentity(saved)).toBe(ticketIdentity)
+    expect(relayLinkEntries.get(ticketIdentity)).toEqual({ resume })
+    relayLinkEntries.delete(ticketIdentity)
   })
 })

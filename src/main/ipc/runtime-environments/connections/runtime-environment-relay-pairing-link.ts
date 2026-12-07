@@ -66,9 +66,14 @@ export function openRelayPairingLink(
   const control =
     relayControlConnection(connection, 'relay-pairing', platform) ??
     new RemoteRuntimeSharedControlConnection(connection, { binaryChannels: true })
+  // The identity the resume credential was handed to: it outlives the attempt's close, even when
+  // a refused exchange kept the ticket's own identity (R16-17).
+  let handedTo: string | null = null
   const close = (): void => {
     control.close()
-    relayLinkEntries.delete(key)
+    if (handedTo !== key) {
+      relayLinkEntries.delete(key)
+    }
   }
   return {
     link: control,
@@ -79,9 +84,16 @@ export function openRelayPairingLink(
       if (!resume) {
         return false
       }
+      handedTo = pairedRuntimeConnectionIdentity(exchanged)
       // Only the resume credential moves: the spent invite is never saved (fix round 4, item 5).
-      relayLinkEntries.set(pairedRuntimeConnectionIdentity(exchanged), { resume })
+      relayLinkEntries.set(handedTo, { resume })
       return true
+    },
+    discardHandOver: () => {
+      if (handedTo !== null) {
+        relayLinkEntries.delete(handedTo)
+        handedTo = null
+      }
     },
     close
   }
