@@ -12,7 +12,7 @@ import {
 } from './second-factor-enrollment-store'
 import { refuseRelayPairedCall } from './second-factor-gate'
 import { SecondFactorEnrollmentSlot } from './second-factor-verifier'
-import { LOCKOUT_MS } from './totp-attempt-lockout'
+import { LOCKOUT_MS } from '../../../../../../shared/remote-runtime/pairing/second-factor-enrollment-contract'
 import { totpCodeAt } from './totp-code'
 
 const KEY = 0x5a

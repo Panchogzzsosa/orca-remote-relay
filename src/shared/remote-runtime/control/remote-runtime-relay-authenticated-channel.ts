@@ -1,6 +1,7 @@
 import type { PairedRuntimeConnection } from '../pairing/paired-runtime-connection'
 import { parseRuntimeRelayEndpoint } from '../pairing/runtime-relay-endpoint'
 import { RemoteRuntimeClientError } from '../remote-runtime-client-error'
+import { secondFactorClosedError, secondFactorCloseReason } from '../pairing/second-factor-close'
 import type { RelayClientPlatform } from '../relay/client/relay-client-platform'
 import { PairedE2EEAuthenticationError } from '../relay/client/paired-e2ee-v2-physical-channel'
 import { RelayE2eeLink, RelayOuterError } from '../relay/client/relay-e2ee-link'
@@ -144,6 +145,12 @@ function openRelayRuntimeChannel(
       return
     }
     const code = error instanceof RelayOuterError ? error.code : 1006
+    const secondFactor =
+      error instanceof RelayOuterError ? secondFactorCloseReason(code, error.closeReason) : null
+    if (secondFactor) {
+      end(secondFactorClosedError(secondFactor), { code, reason: secondFactor })
+      return
+    }
     end(
       new RemoteRuntimeClientError('remote_runtime_unavailable', error.message, {
         closeCode: code

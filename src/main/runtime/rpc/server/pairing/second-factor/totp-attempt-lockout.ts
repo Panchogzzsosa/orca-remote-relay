@@ -1,7 +1,8 @@
+import { LOCKOUT_MS } from '../../../../../../shared/remote-runtime/pairing/second-factor-enrollment-contract'
+
 export type LockoutState = { consecutiveFailures: number; lockedUntilMs: number | null }
 
 export const MAX_CONSECUTIVE_FAILURES = 5
-export const LOCKOUT_MS = 15 * 60_000
 
 export function isLocked(state: LockoutState, nowMs: number): boolean {
   return state.lockedUntilMs !== null && nowMs < state.lockedUntilMs

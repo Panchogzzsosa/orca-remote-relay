@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { LOCKOUT_MS } from '../../../../../../shared/remote-runtime/pairing/second-factor-enrollment-contract'
 import {
-  LOCKOUT_MS,
   MAX_CONSECUTIVE_FAILURES,
   isLocked,
   recordAttempt,

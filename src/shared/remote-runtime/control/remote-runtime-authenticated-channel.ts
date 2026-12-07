@@ -42,13 +42,16 @@ export type AuthenticatedRuntimeChannelOpener = (
   | { ok: false; error: RemoteRuntimeClientError }
 
 /**
- * Opener refusals a redial cannot fix: no credential left, one link turned off, or Relay resumed
- * another credential. The connection stops retrying; the next call or a new pairing opens again.
+ * Refusals a redial cannot fix: no credential left, one link turned off, Relay resumed another
+ * credential, or the host closed for a second factor. The connection stops retrying; the next call or a new pairing opens again.
  */
 const CHANNEL_REFUSALS_THAT_END_RETRY = new Set([
   'relay_credential_unavailable',
   'relay_one_link_off',
-  'relay_credential_mismatch'
+  'relay_credential_mismatch',
+  // The host locked or expired this device's second factor: wait for a new code (D7).
+  'second_factor_locked',
+  'second_factor_expired'
 ])
 
 export function channelRefusalEndsRetry(error: RemoteRuntimeClientError): boolean {

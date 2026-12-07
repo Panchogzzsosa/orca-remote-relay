@@ -19,7 +19,7 @@ import { routeOwnerDeviceViewRequest } from '../../../../../bots/team-share/team
 import type * as PeerViewRequest from '../../../../../bots/team-share/teammate-peer-view-request'
 import { totpCodeAt } from './totp-code'
 import { mintBackupCodes } from './backup-codes'
-import { LOCKOUT_MS } from './totp-attempt-lockout'
+import { LOCKOUT_MS } from '../../../../../../shared/remote-runtime/pairing/second-factor-enrollment-contract'
 import type { EnrollmentRecord } from './second-factor-enrollment-store'
 import {
   gateRelayRuntimeCall,

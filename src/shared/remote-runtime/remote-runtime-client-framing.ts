@@ -10,6 +10,7 @@ import {
 import { NODE_PAIRED_E2EE_PRIMITIVES } from './e2ee/node/paired-e2ee-node-primitives'
 import { remoteRuntimeE2EEV2HostLatchStore } from './e2ee/node/remote-runtime-e2ee-v2-host-latch'
 import { RemoteRuntimeClientError } from './remote-runtime-client-error'
+import { isSecondFactorClosedError, secondFactorCloseReason } from './pairing/second-factor-close'
 import {
   E2EE_V2_AES256GCM_RUNTIME_CAPABILITY,
   E2EE_V2_TOKEN_CAPABILITIES_RUNTIME_CAPABILITY
@@ -33,6 +34,17 @@ const aes256GcmHosts = new Set<string>()
 
 export function clearRemoteRuntimeHostAes256GcmSupport(hostPublicKeyB64: string): void {
   aes256GcmHosts.delete(hostPublicKeyB64)
+}
+
+/** A 4001 before ready is a rolled-back host refusing `ciphers`; a second-factor close is not. */
+export function noteRemoteRuntimeCloseBeforeReady(
+  hostPublicKeyB64: string,
+  code: number,
+  reason: string | { toString(): string }
+): void {
+  if (code === UNSUPPORTED_HELLO_CLOSE_CODE && !secondFactorCloseReason(code, reason)) {
+    clearRemoteRuntimeHostAes256GcmSupport(hostPublicKeyB64)
+  }
 }
 
 export function observeRemoteRuntimeHostStatusCapabilities(
@@ -139,6 +151,10 @@ export function createRemoteRuntimeClientHandshake(
       return reply
     },
     v2Refusal: (error) => {
+      // A second-factor close shares 4001 but is the host's lock or expiry, never a hello refusal.
+      if (isSecondFactorClosedError(error)) {
+        return null
+      }
       const helloRefused =
         !readyAccepted &&
         error instanceof RemoteRuntimeClientError &&

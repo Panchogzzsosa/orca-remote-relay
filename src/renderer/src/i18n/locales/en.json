@@ -15890,6 +15890,14 @@
           "relayUnreachable": "Relay unreachable",
           "relayConnecting": "Connecting",
           "enrollUnreadable": "The saved second factor cannot be read. Close this and use Reset in Remote access."
+        },
+        "secondFactorPrompt": {
+          "description": "Open the authenticator app on your phone and enter the code it shows for the other computer.",
+          "codeLabel": "Six-digit code",
+          "locked": "Too many wrong codes. Try again in {{time}}.",
+          "invalid": "That code is not right. Check the app and try again.",
+          "cancel": "Cancel",
+          "verify": "Verify"
         }
       },
       "right": {

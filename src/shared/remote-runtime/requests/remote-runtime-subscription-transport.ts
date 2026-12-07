@@ -8,10 +8,11 @@ import {
   ignoreSettledRemoteRuntimeSocketError
 } from '../remote-runtime-client-handshake'
 import {
-  clearRemoteRuntimeHostAes256GcmSupport,
+  noteRemoteRuntimeCloseBeforeReady,
   createRemoteRuntimeClientHandshake
 } from '../remote-runtime-client-framing'
 import { RemoteRuntimeClientError } from '../remote-runtime-client-error'
+import { remoteRuntimeSocketCloseError } from '../pairing/second-factor-close'
 import {
   remoteRuntimeConnectFailureMessage,
   remoteRuntimeConnectOptions
@@ -254,16 +255,9 @@ export async function subscribeRemoteRuntimeTransport<TResult>(
         )
       )
       if (!settled) {
-        if (code === 4001) {
-          clearRemoteRuntimeHostAes256GcmSupport(connection.hostPublicKeyB64)
-        }
+        noteRemoteRuntimeCloseBeforeReady(connection.hostPublicKeyB64, code, reason)
         settled = true
-        reject(
-          new RemoteRuntimeClientError(
-            'remote_runtime_unavailable',
-            formatRemoteRuntimeCloseMessage(code, reason)
-          )
-        )
+        reject(remoteRuntimeSocketCloseError(code, reason))
         return
       }
       callbacks.onClose?.()

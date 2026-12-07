@@ -3,15 +3,13 @@ import { abortSignalReason, throwIfSignalAborted } from '../../concurrency/abort
 import type { PairedRuntimeConnection } from '../pairing/paired-runtime-connection'
 import type { RuntimeCapability } from '../protocol/protocol-version'
 import { remoteRuntimeClientCapabilities } from '../remote-runtime-client-capabilities'
-import {
-  formatRemoteRuntimeCloseMessage,
-  ignoreSettledRemoteRuntimeSocketError
-} from '../remote-runtime-client-handshake'
+import { ignoreSettledRemoteRuntimeSocketError } from '../remote-runtime-client-handshake'
 import {
   withRemoteRuntimeFramingFallback,
   type RemoteRuntimeClientHandshake
 } from '../remote-runtime-client-framing'
 import { RemoteRuntimeClientError } from '../remote-runtime-client-error'
+import { remoteRuntimeSocketCloseError } from '../pairing/second-factor-close'
 import {
   remoteRuntimeConnectFailureMessage,
   remoteRuntimeConnectOptions
@@ -283,11 +281,10 @@ export async function sendRemoteRuntimeRequestOnOwnSocket<TResult>(
       function onClose(code: number, reason: Buffer): void {
         if (!settled) {
           finishError(
-            new RemoteRuntimeClientError(
-              'remote_runtime_unavailable',
-              formatRemoteRuntimeCloseMessage(code, reason),
-              { pairingStage: router.pairingStage, closeCode: code }
-            )
+            remoteRuntimeSocketCloseError(code, reason, {
+              pairingStage: router.pairingStage,
+              closeCode: code
+            })
           )
         }
       }
