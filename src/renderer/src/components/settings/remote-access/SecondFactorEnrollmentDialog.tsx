@@ -15,7 +15,7 @@ import { BackupCodesStep, EnrollmentQrStep, type EnrollmentCodeError } from './E
 
 type Step =
   | { kind: 'starting' }
-  | { kind: 'failed' }
+  | { kind: 'failed'; unreadable: boolean }
   | { kind: 'scan'; otpauthUri: string }
   | { kind: 'codes'; backupCodes: string[] }
 
@@ -48,12 +48,16 @@ function EnrollmentFlow({ onClose, onConfirmed }: Omit<Props, 'open'>): React.JS
       .enroll()
       .then((result) => {
         if (!cancelled) {
-          setStep(result.ok ? { kind: 'scan', otpauthUri: result.otpauthUri } : { kind: 'failed' })
+          setStep(
+            result.ok
+              ? { kind: 'scan', otpauthUri: result.otpauthUri }
+              : { kind: 'failed', unreadable: result.reason === 'enrollment-unreadable' }
+          )
         }
       })
       .catch(() => {
         if (!cancelled) {
-          setStep({ kind: 'failed' })
+          setStep({ kind: 'failed', unreadable: false })
         }
       })
     return () => {
@@ -141,10 +145,15 @@ function EnrollmentFlow({ onClose, onConfirmed }: Omit<Props, 'open'>): React.JS
               role={step.kind === 'failed' ? 'alert' : 'status'}
             >
               {step.kind === 'failed'
-                ? t(
-                    'auto.components.settings.remoteAccess.enrollFailed',
-                    'Enrollment could not start. Close this and try again.'
-                  )
+                ? step.unreadable
+                  ? t(
+                      'auto.components.settings.remoteAccess.enrollUnreadable',
+                      'The saved second factor cannot be read. Close this and use Reset in Remote access.'
+                    )
+                  : t(
+                      'auto.components.settings.remoteAccess.enrollFailed',
+                      'Enrollment could not start. Close this and try again.'
+                    )
                 : t(
                     'auto.components.settings.remoteAccess.enrollStarting',
                     'Preparing enrollment...'

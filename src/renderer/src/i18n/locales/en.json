@@ -15888,7 +15888,8 @@
           "enrollStarting": "Preparing enrollment...",
           "relayConnected": "Connected",
           "relayUnreachable": "Relay unreachable",
-          "relayConnecting": "Connecting"
+          "relayConnecting": "Connecting",
+          "enrollUnreadable": "The saved second factor cannot be read. Close this and use Reset in Remote access."
         }
       },
       "right": {

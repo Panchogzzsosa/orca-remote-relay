@@ -2,10 +2,16 @@ import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { useMountedRef } from '@/hooks/useMountedRef'
 import { useTranslate } from '@/i18n/use-translate'
-import type { RemoteAccessStatus } from '../../../../../shared/remote-runtime/pairing/remote-access-contract'
+import type {
+  RemoteAccessEnableResult,
+  RemoteAccessStatus
+} from '../../../../../shared/remote-runtime/pairing/remote-access-contract'
 import { RemoteAccessResetDialog } from './RemoteAccessResetDialog'
 import { RemoteAccessView, type RemoteAccessNotice } from './RemoteAccessView'
 import { SecondFactorEnrollmentDialog } from './SecondFactorEnrollmentDialog'
+
+const requestEnable = (): Promise<RemoteAccessEnableResult | null> =>
+  window.api.mobile.remoteAccess.enable().catch(() => null)
 
 type Pending = 'enable' | 'disable' | 'copy' | 'reset' | null
 
@@ -38,35 +44,28 @@ export function RemoteAccessSection(): React.JSX.Element | null {
     }
   }, [refresh])
 
-  const enable = async (): Promise<boolean> => {
+  const enable = async (): Promise<RemoteAccessEnableResult | null> => {
     setPending('enable')
-    const result = await window.api.mobile.remoteAccess.enable().catch(() => null)
+    const result = await requestEnable()
     if (!mountedRef.current) {
-      return false
+      return null
     }
     setPending(null)
     await refresh()
-    return result?.ok === true
+    return result
   }
 
   const handleToggleOn = async (): Promise<void> => {
     setNotice(null)
-    setPending('enable')
-    const result = await window.api.mobile.remoteAccess.enable().catch(() => null)
-    if (!mountedRef.current) {
-      return
-    }
-    setPending(null)
+    const result = await enable()
     if (
-      result &&
-      !result.ok &&
+      result?.ok === false &&
       (result.reason === 'not-enrolled' || result.reason === 'storage-not-ready')
     ) {
       setEnrolling(true)
-    } else if (!result?.ok) {
+    } else if (result?.ok !== true && mountedRef.current) {
       setNotice({ kind: 'error' })
     }
-    await refresh()
   }
 
   const handleDisable = async (): Promise<void> => {
@@ -141,8 +140,8 @@ export function RemoteAccessSection(): React.JSX.Element | null {
           void refresh()
         }}
         onConfirmed={() => {
-          void enable().then((ok) => {
-            if (!ok && mountedRef.current) {
+          void enable().then((result) => {
+            if (result?.ok !== true && mountedRef.current) {
               setNotice({ kind: 'error' })
             }
           })
