@@ -2,6 +2,7 @@ import { DeveloperPermissionsPane } from '../developer-permissions/DeveloperPerm
 import { PrivacyPane } from '../privacy/PrivacyPane'
 import { RuntimeEnvironmentsPane } from '../runtime-environments/catalog/RuntimeEnvironmentsPane'
 import { RuntimeServersPageProvider } from '../runtime-environments/runtime-servers-page-context'
+import { RemoteAccessSection } from '../remote-access/RemoteAccessSection'
 import { SshPane } from '../ssh/SshPane'
 import { SshHostsHeaderSlot, SshHostsHeaderSlotProvider } from '../ssh/ssh-hosts-header-slot'
 import { SettingsSection } from '../section-layout/SettingsSection'
@@ -31,6 +32,7 @@ export function renderServersSettingsSection(
         searchEntries={navigation.getSectionSearchEntries('servers')}
         fullWidthDescriptionOnNarrow
       >
+        {mounted && !model.isWebClient ? <RemoteAccessSection /> : null}
         {mounted ? (
           <RuntimeEnvironmentsPane
             settings={model.settings}
