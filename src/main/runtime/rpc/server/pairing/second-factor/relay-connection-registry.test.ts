@@ -1,7 +1,12 @@
 // D7: a lock closes every relay-paired connection; an expired verification closes only that device's.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { EnrollmentRecord } from './second-factor-enrollment-store'
-import { REVERIFY_MS, trackRelaySocket } from './second-factor-gate'
+import {
+  REVERIFY_MS,
+  refuseRelayPairedCall,
+  relayStampOf,
+  trackRelaySocket
+} from './second-factor-gate'
 import { SecondFactorEnrollmentSlot, type EnrollmentRecordStore } from './second-factor-verifier'
 import {
   MAX_TIMER_DELAY_MS,
@@ -214,6 +219,28 @@ describe('relay connection registry', () => {
     expect(socket.close).toHaveBeenCalledExactlyOnceWith(
       RELAY_CONNECTION_CLOSE_CODE,
       'second-factor-expired'
+    )
+  })
+
+  it('keeps an expired device’s new socket open, so it can verify; its other calls need the code', async () => {
+    vi.useFakeTimers({ now: NOW_MS, toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { slot, registry } = enrolledHost({
+      'linux-1': { lastVerifiedMs: NOW_MS - REVERIFY_MS - 1, lastAcceptedStep: 0 }
+    })
+    // The record is loaded, as on a host that has been running.
+    await slot.verify('linux-9', 'wrong-backup-code')
+    const socket = fakeSocket()
+    const meta = relaySocketMeta(socket)
+    trackRelaySocket(relayDevice('linux-1'), meta, OWNER, registry)
+
+    vi.advanceTimersByTime(1)
+    expect(socket.close).not.toHaveBeenCalled()
+    const stamp = relayStampOf(relayDevice('linux-1'), meta)
+    expect(refuseRelayPairedCall(stamp, { method: 'secondFactor.verify' }, slot.current())).toBe(
+      null
+    )
+    expect(refuseRelayPairedCall(stamp, { method: 'session.tabs.list' }, slot.current())?.[0]).toBe(
+      'second-factor-required'
     )
   })
 

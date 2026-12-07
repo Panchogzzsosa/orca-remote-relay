@@ -29,7 +29,7 @@ export class RelayConnectionRegistry {
   register(deviceId: string, socket: ClosableRelaySocket, owner?: unknown): () => void {
     this.sockets.set(socket, { deviceId, owner })
     if (!this.expiries.has(deviceId)) {
-      this.armExpiry(deviceId)
+      this.armExpiry(deviceId, 'arrival')
     }
     return () => this.forgetSocket(socket)
   }
@@ -75,7 +75,7 @@ export class RelayConnectionRegistry {
   armMissingExpiries(): void {
     for (const deviceId of new Set(Array.from(this.sockets.values(), (entry) => entry.deviceId))) {
       if (!this.expiries.has(deviceId)) {
-        this.armExpiry(deviceId)
+        this.armExpiry(deviceId, 'arrival')
       }
     }
   }
@@ -109,8 +109,13 @@ export class RelayConnectionRegistry {
     this.expiries.delete(deviceId)
   }
 
-  /** A device that never verified gets no timer: the gate already refuses its every call. */
-  private armExpiry(deviceId: string): void {
+  /**
+   * A device that never verified gets no timer: the gate already refuses its every call. Nor does a
+   * device arriving already expired: its new socket stays open so it can send secondFactor.verify,
+   * and the gate answers its other calls with second-factor-required (R16-15). The timer closes
+   * only the sockets open when an expiry passes (D7).
+   */
+  private armExpiry(deviceId: string, when: 'arrival' | 'open' = 'open'): void {
     this.clearExpiry(deviceId)
     const lastVerifiedMs = this.deps.readLastVerifiedMs(deviceId)
     if (lastVerifiedMs === undefined) {
@@ -118,6 +123,9 @@ export class RelayConnectionRegistry {
     }
     if (!Number.isFinite(lastVerifiedMs)) {
       this.closeDevice(deviceId, 'second-factor-expired')
+      return
+    }
+    if (when === 'arrival' && lastVerifiedMs + this.reverifyMs <= Date.now()) {
       return
     }
     this.scheduleExpiry(deviceId, lastVerifiedMs)
