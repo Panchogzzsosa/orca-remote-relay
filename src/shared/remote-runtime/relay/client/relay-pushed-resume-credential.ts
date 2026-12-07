@@ -44,7 +44,8 @@ export function acceptPushedRelayResumeCredential(
         pendingResume: {
           token: push.token,
           hash: hashRelayCredential(push.token),
-          reqId: push.reqId
+          reqId: push.reqId,
+          relay: linkCell(entry)
         }
       },
       kept: JSON.stringify({ type: RELAY_RESUME_CREDENTIAL_KEPT, v: 1, reqId: push.reqId })
@@ -60,6 +61,14 @@ export function acceptPushedRelayResumeCredential(
     kind: 'committed',
     entry: withPromotedResume(entry, entry.pendingResume, push.version, push.relay)
   }
+}
+
+// The cell this link reaches its host on: its resume's, else its offer's.
+function linkCell(
+  entry: SharedHostLinkEntry
+): { cellUrl: string; relayHostId: string } | undefined {
+  const relay = entry.resume?.relay ?? entry.offer?.relay
+  return relay ? { cellUrl: relay.cellUrl, relayHostId: relay.relayHostId } : undefined
 }
 
 /** The pending credential Relay now holds becomes the one this device resumes with. */

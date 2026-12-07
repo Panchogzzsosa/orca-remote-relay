@@ -1,5 +1,4 @@
 import type { PairedRuntimeConnection } from '../pairing/paired-runtime-connection'
-import { parseRuntimeRelayEndpoint } from '../pairing/runtime-relay-endpoint'
 import { RemoteRuntimeClientError } from '../remote-runtime-client-error'
 import { secondFactorClosedError, secondFactorCloseReason } from '../pairing/second-factor-close'
 import type { RelayClientPlatform } from '../relay/client/relay-client-platform'
@@ -26,6 +25,7 @@ import type {
 } from './remote-runtime-authenticated-channel'
 
 export type { RuntimeRelayCredentialStore }
+export { runtimeRelayLinkEntry } from './remote-runtime-relay-link-entry'
 
 /**
  * A Relay link to a paired runtime as an authenticated channel: the cell's relay-auth and hello,
@@ -65,8 +65,8 @@ function credentialToDial(entry: SharedHostLinkEntry, now: number): RelayRuntime
   if (entry.resume) {
     return { kind: 'resume', token: entry.resume.token, version: entry.resume.version }
   }
-  // A pending resume is dialed at the offer's cell; an entry with neither has nowhere to dial.
-  if (entry.pendingResume && entry.offer) {
+  // A pending resume dials its own cell, else the offer's; with neither it has nowhere to dial.
+  if (entry.pendingResume && (entry.pendingResume.relay || entry.offer)) {
     return { kind: 'pending-resume', token: entry.pendingResume.token }
   }
   const invite = entry.offer?.relay
@@ -114,9 +114,9 @@ function openRelayRuntimeChannel(
   const cell = () => {
     const current = config.store.entry() ?? entry
     // The dial's own entry names a cell (credentialToDial), should the current one have none.
-    return (
-      current.resume?.relay ?? current.offer?.relay ?? entry.resume?.relay ?? entry.offer!.relay
-    )
+    const cellOf = (of: SharedHostLinkEntry) =>
+      of.resume?.relay ?? of.pendingResume?.relay ?? of.offer?.relay
+    return cellOf(current) ?? cellOf(entry)!
   }
   const credential = relayLinkCredential({
     keeper: config.credentialKeeper,
@@ -281,31 +281,4 @@ function credentialUnavailableError(): RemoteRuntimeClientError {
     'relay_credential_unavailable',
     'This server can be reached only over Relay, and its pairing has expired. Pair it again.'
   )
-}
-
-/** A test-paired runtime's link entry: its persisted record (resume credential and any pending
- *  resume) when it has one, else the Relay reach its endpoint names, with its first invite (R16-14). */
-export function runtimeRelayLinkEntry(
-  connection: PairedRuntimeConnection,
-  persisted?: SharedHostLinkEntry
-): SharedHostLinkEntry | null {
-  if (persisted) {
-    return persisted
-  }
-  const reach = parseRuntimeRelayEndpoint(connection.endpoint)
-  if (!reach?.inviteToken || reach.inviteExpiresAt === undefined || !connection.pairedDeviceId) {
-    return null
-  }
-  return {
-    offer: {
-      relay: {
-        cellUrl: reach.cellUrl,
-        relayHostId: reach.relayHostId,
-        inviteToken: reach.inviteToken,
-        inviteExpiresAt: reach.inviteExpiresAt
-      },
-      hostPublicKeyB64: connection.hostPublicKeyB64,
-      deviceId: connection.pairedDeviceId
-    }
-  }
 }

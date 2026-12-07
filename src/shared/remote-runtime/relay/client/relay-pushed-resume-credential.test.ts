@@ -41,7 +41,9 @@ describe('a pushed relay resume credential', () => {
     expect(entry?.pendingResume).toEqual({
       token: TOKEN,
       hash: hashRelayCredential(TOKEN),
-      reqId: 'runtime-1'
+      reqId: 'runtime-1',
+      // The cell it dials, kept with it (R16-19).
+      relay: { cellUrl: ENTRY.offer!.relay.cellUrl, relayHostId: ENTRY.offer!.relay.relayHostId }
     })
     const promoted = acceptPushedRelayResumeCredential(committed, { authenticated: true }, entry)
     expect(promoted.kind === 'committed' ? promoted.entry : undefined).toEqual({

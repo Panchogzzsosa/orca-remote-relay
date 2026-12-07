@@ -34,7 +34,13 @@ export type SharedHostLinkEntry = {
   // The offer's invite the relay refused (spent or expired early): never dialed again.
   refusedInvite?: string
   // Minted and persisted before install, so a lost reply retries the same request.
-  pendingResume?: { token: string; hash: string; reqId: string }
+  pendingResume?: {
+    token: string
+    hash: string
+    reqId: string
+    // The cell it dials, so it still dials once a refused resume left no other (R16-19).
+    relay?: { cellUrl: string; relayHostId: string }
+  }
   resume?: {
     token: string
     hash: string

@@ -38,7 +38,12 @@ const LinkEntrySchema = lazyZodSchema(() =>
       .optional(),
     refusedInvite: z.string().min(1).optional(),
     pendingResume: z
-      .object({ token: z.string().min(1), hash: z.string().min(1), reqId: z.string().min(1) })
+      .object({
+        token: z.string().min(1),
+        hash: z.string().min(1),
+        reqId: z.string().min(1),
+        relay: relayReach().optional()
+      })
       .optional(),
     resume: z
       .object({

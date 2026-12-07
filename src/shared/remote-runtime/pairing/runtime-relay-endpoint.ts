@@ -47,6 +47,8 @@ const RuntimeRelayReachSchema = lazyZodSchema(() =>
     relayHostId: PAIRING_RELAY_OFFER_FIELDS.relayHostId,
     // Absent for a relay access link's pairing: its invite is dialed once and never saved (R16-12).
     inviteToken: PAIRING_RELAY_OFFER_FIELDS.inviteToken.optional(),
+    // A saved endpoint's invite, sealed by the keyring like its token (R16-16); never beside inviteToken.
+    sealedInviteToken: z.string().min(1).optional(),
     inviteExpiresAt: z.number().int().optional(),
     // Where the client asks for the host's current cell when the one it knows stops answering.
     directorUrl: PAIRING_RELAY_OFFER_FIELDS.directorUrl.optional(),
@@ -66,6 +68,17 @@ export function runtimeRelayEndpoint(relay: PairingRelay): string {
     assignmentEpoch: relay.assignmentEpoch
   }
   return `${RELAY_ENDPOINT_PREFIX}${btoa(JSON.stringify(reach))}`
+}
+
+/** The endpoint as saved: its invite sealed by `seal` (R16-16). Any other endpoint is unchanged. */
+export function withSealedRelayInvite(endpoint: string, seal: (invite: string) => string): string {
+  const reach = parseRuntimeRelayEndpoint(endpoint)
+  if (!reach?.inviteToken) {
+    return endpoint
+  }
+  const { inviteToken, ...rest } = reach
+  const sealed: RuntimeRelayReach = { ...rest, sealedInviteToken: seal(inviteToken) }
+  return `${RELAY_ENDPOINT_PREFIX}${btoa(JSON.stringify(sealed))}`
 }
 
 export function isRuntimeRelayEndpoint(endpoint: string): boolean {
