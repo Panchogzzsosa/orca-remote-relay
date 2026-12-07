@@ -96,7 +96,7 @@ describe('a saved relay server keeps its resume credential across a restart (R16
   })
 })
 
-describe('a removed or re-paired relay server leaves no sealed record behind (round 3)', () => {
+describe('a removed or re-paired relay server leaves no sealed record behind', () => {
   it('deletes the record from the file when its server is removed', async () => {
     await loadRelayLinkRecords(userDataPath)
     freshStore().save(ENTRY)
@@ -110,7 +110,7 @@ describe('a removed or re-paired relay server leaves no sealed record behind (ro
     expect(freshStore().entry()).toBeUndefined()
   })
 
-  it('keeps only the new pairing’s record when a link replaced the old one', async () => {
+  it('deletes the old pairing’s record when a new link replaced it', async () => {
     await loadRelayLinkRecords(userDataPath)
     freshStore('device-token-1').save(ENTRY)
 
@@ -118,5 +118,15 @@ describe('a removed or re-paired relay server leaves no sealed record behind (ro
     await restart()
 
     expect(JSON.parse(readFileSync(getRelayLinksPath(userDataPath), 'utf8')).links).toEqual({})
+  })
+
+  it('keeps the new pairing’s own record when a new link replaced the old one', async () => {
+    await loadRelayLinkRecords(userDataPath)
+    freshStore('device-token-2').save(ENTRY)
+
+    await forgetSavedRelayLink(userDataPath, 'env-1', 'device-token-2')
+    await restart()
+
+    expect(freshStore('device-token-2').entry()).toEqual(ENTRY)
   })
 })

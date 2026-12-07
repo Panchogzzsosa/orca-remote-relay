@@ -48,17 +48,36 @@ export function registerRuntimeEnvironmentRelayPairingHandlers(
     (_event, args: { name: string; pairingCode: string }): Promise<RelayPairingResult> =>
       startRelayPairingFromAccessLink(attempts, args)
   )
+  // Each channel checks the Relay test switch as start does. Off, an attempt is dropped and fails:
+  // its ticket never outlives the switch.
   ipc.handle(
     RELAY_PAIRING_CHANNELS.submitCode,
-    (_event, args: { attemptId: string; code: string }): Promise<RelayPairingResult> =>
-      attempts.submitCode(args)
+    async (_event, args: { attemptId: string; code: string }): Promise<RelayPairingResult> => {
+      if (!runtimeRelayPairingTestSwitchOn()) {
+        attempts.cancel(args.attemptId)
+        return relayPairingOff()
+      }
+      return await attempts.submitCode(args)
+    }
   )
-  ipc.handle(RELAY_PAIRING_CHANNELS.cancel, (_event, args: { attemptId: string }) =>
+  ipc.handle(RELAY_PAIRING_CHANNELS.cancel, (_event, args: { attemptId: string }) => {
+    // Off or on, a cancel drops the attempt: dropping a ticket is always safe.
     attempts.cancel(args.attemptId)
-  )
+  })
   ipc.handle(
     RELAY_PAIRING_CHANNELS.verifySaved,
-    (_event, args: { selector: string; code: string }): Promise<SavedRelaySecondFactorResult> =>
-      verifySavedRelaySecondFactor(getUserDataPath(), args)
+    async (
+      _event,
+      args: { selector: string; code: string }
+    ): Promise<SavedRelaySecondFactorResult> =>
+      runtimeRelayPairingTestSwitchOn()
+        ? await verifySavedRelaySecondFactor(getUserDataPath(), args)
+        : { ok: false, state: 'failed', message: RELAY_PAIRING_OFF_MESSAGE }
   )
+}
+
+const RELAY_PAIRING_OFF_MESSAGE = 'Connections over Relay are turned off.'
+
+function relayPairingOff(): RelayPairingResult {
+  return { ok: false, kind: 'access-link-invalid', message: RELAY_PAIRING_OFF_MESSAGE }
 }

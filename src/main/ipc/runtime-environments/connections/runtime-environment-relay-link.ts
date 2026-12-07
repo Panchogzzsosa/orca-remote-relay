@@ -5,12 +5,11 @@ import {
 } from '../../../../shared/remote-runtime/control/remote-runtime-one-link'
 import type { RemoteRuntimeSharedControlConnectionOptions } from '../../../../shared/remote-runtime/control/remote-runtime-shared-control-types'
 import { getSecretStore, hasSecretStore } from '../../../../shared/secure-storage/secret-store'
-import {
-  getAppEnvironment,
-  hasAppEnvironment
-} from '../../../../shared/app-lifecycle/app-environment'
 import { afterRelayLinksLoad } from './runtime-environment-relay-link-record'
-import { persistedRelayLinkStore } from './runtime-environment-relay-link-store'
+import {
+  persistedRelayLinkStore,
+  savedRelayLinksFolder
+} from './runtime-environment-relay-link-store'
 import { assertRelayCredentialStorable } from '../../../runtime/rpc/server/pairing/second-factor/linux-keyring'
 import { remoteRuntimeOneLinkAllowed } from './runtime-environment-one-link'
 import { onTeamCapabilitiesInvalidated } from '../../../orca-profiles/cloud-auth/active-team-capabilities'
@@ -67,11 +66,8 @@ export function relayControlChannelOpener(
   }
   // A saved server's credential is on disk: its dials wait for the file's first read.
   const savedIn =
-    !sharedHostRelay &&
-    connection.credential.kind === 'token' &&
-    environmentId !== undefined &&
-    hasAppEnvironment()
-      ? getAppEnvironment().getPath('userData')
+    !sharedHostRelay && connection.credential.kind === 'token' && environmentId !== undefined
+      ? savedRelayLinksFolder()
       : null
   const store = sharedHostRelay ?? relayCredentialStore(connection, environmentId, savedIn)
   return (clientCapabilities) => {
@@ -267,7 +263,11 @@ export function relayedHostLinkOptions(
   if (openChannel) {
     relayedDialMemories.set(environmentId, memory)
   }
-  return { binaryChannels: true, ...(openChannel ? { openChannel } : {}) }
+  // Held on a second-factor close as the control connection is (R16-13).
+  return {
+    binaryChannels: true,
+    ...(openChannel ? { openChannel: holdOnSecondFactor(environmentId, openChannel) } : {})
+  }
 }
 
 /** The test pairings' Relay entries, for a relay link's pairing attempt and a saved server's code

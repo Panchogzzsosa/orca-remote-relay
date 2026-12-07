@@ -1,3 +1,7 @@
+import {
+  getAppEnvironment,
+  hasAppEnvironment
+} from '../../../../shared/app-lifecycle/app-environment'
 import type { RuntimeRelayCredentialStore } from '../../../../shared/remote-runtime/control/remote-runtime-relay-authenticated-channel'
 import type { SharedHostLinkEntry } from '../../../../shared/remote-runtime/relay/client/shared-host-relay-link'
 import {
@@ -5,6 +9,12 @@ import {
   readRelayLinkRecord,
   writeRelayLinkRecord
 } from './runtime-environment-relay-link-record'
+
+/** Where saved servers' relay records live: the one folder the dial, removal and re-pairing all
+ *  use, so they never diverge. Null before the app environment is set. */
+export function savedRelayLinksFolder(): string | null {
+  return hasAppEnvironment() ? getAppEnvironment().getPath('userData') : null
+}
 
 // Mirrors the saved servers' sealed records on disk, by environment id and pairing.
 const savedEntries = new Map<string, SharedHostLinkEntry>()

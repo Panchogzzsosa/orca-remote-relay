@@ -1,7 +1,10 @@
 import type { VerifyAndAddRuntimeEnvironmentResult } from '../../../../shared/remote-runtime/pairing/remote-pairing-verification'
 import { withRuntimeEnvironmentStatusOwner } from '../connections/runtime-environment-request-connections'
 import { clearRuntimeEnvironmentManualDisconnect } from '../connectivity/runtime-environment-manual-disconnect'
-import { forgetSavedRelayLink } from '../connections/runtime-environment-relay-link-store'
+import {
+  forgetSavedRelayLink,
+  savedRelayLinksFolder
+} from '../connections/runtime-environment-relay-link-store'
 import { resolveEnvironment } from '../../../../shared/remote-runtime/host-store/runtime-environment-store'
 import { getPreferredPairedRuntimeConnection } from '../../../../shared/remote-runtime/host-catalog/runtime-environments'
 import { pairedRuntimeConnectionIdentity } from '../../../../shared/remote-runtime/pairing/paired-runtime-connection'
@@ -18,10 +21,11 @@ export async function publishVerifiedPairing(
   // Clear manual disconnect first so invalidation can create a fresh status owner.
   clearRuntimeEnvironmentManualDisconnect(environmentId)
   await replaced?.invalidateTransport(environmentId)
-  if (replaced) {
+  const relayLinksIn = savedRelayLinksFolder()
+  if (replaced && relayLinksIn !== null) {
     // The old pairing's sealed relay record goes with it; only the new pairing's may stay.
     await forgetSavedRelayLink(
-      userDataPath,
+      relayLinksIn,
       environmentId,
       await savedIdentity(userDataPath, environmentId)
     )

@@ -3,10 +3,7 @@ import { throwIfSignalAborted, abortSignalReason } from '../../concurrency/abort
 import { randomUUID } from 'node:crypto'
 import WebSocket from 'ws'
 import type { PairedRuntimeConnection } from '../pairing/paired-runtime-connection'
-import {
-  formatRemoteRuntimeCloseMessage,
-  ignoreSettledRemoteRuntimeSocketError
-} from '../remote-runtime-client-handshake'
+import { ignoreSettledRemoteRuntimeSocketError } from '../remote-runtime-client-handshake'
 import {
   noteRemoteRuntimeCloseBeforeReady,
   createRemoteRuntimeClientHandshake
@@ -248,16 +245,13 @@ export async function subscribeRemoteRuntimeTransport<TResult>(
     function onClose(code: number, reason: Buffer): void {
       clearTimeout(timeout)
       cleanupSocketListeners()
-      requestChannel.rejectAll(
-        new RemoteRuntimeClientError(
-          'remote_runtime_unavailable',
-          formatRemoteRuntimeCloseMessage(code, reason)
-        )
-      )
+      // Typed first, so a second-factor close reaches pending requests too, not a bare unavailable.
+      const closeError = remoteRuntimeSocketCloseError(code, reason)
+      requestChannel.rejectAll(closeError)
       if (!settled) {
         noteRemoteRuntimeCloseBeforeReady(connection.hostPublicKeyB64, code, reason)
         settled = true
-        reject(remoteRuntimeSocketCloseError(code, reason))
+        reject(closeError)
         return
       }
       callbacks.onClose?.()

@@ -19,11 +19,10 @@ import {
   forgetRemoteLayoutSnapshot,
   type RemoteLayoutSnapshotStore
 } from '../../../remote-layout-snapshot/remote-layout-snapshot-recorder'
-import { forgetSavedRelayLink } from '../connections/runtime-environment-relay-link-store'
 import {
-  getAppEnvironment,
-  hasAppEnvironment
-} from '../../../../shared/app-lifecycle/app-environment'
+  forgetSavedRelayLink,
+  savedRelayLinksFolder
+} from '../connections/runtime-environment-relay-link-store'
 import type { HostRepoCatalogSnapshotStore } from '../../../host-repo-catalog-snapshot/host-repo-catalog-snapshot-recorder'
 
 export type RemovedServerStore = RemoteLayoutSnapshotStore &
@@ -60,9 +59,9 @@ export function retireRemovedRuntimeEnvironment(
   const retiring = Promise.resolve(invalidateTransport(environmentId))
   // Its sealed relay credential goes too, now and once its link is closed, so a save from that
   // link's last moments cannot bring it back: nothing of a removed server's pairing stays on disk.
-  const relayLinksIn =
-    userDataPath ?? (hasAppEnvironment() ? getAppEnvironment().getPath('userData') : undefined)
-  if (relayLinksIn) {
+  // The folder the dial saved it in (relayControlChannelOpener), so the two never diverge.
+  const relayLinksIn = savedRelayLinksFolder()
+  if (relayLinksIn !== null) {
     const forget = (): Promise<void> => forgetSavedRelayLink(relayLinksIn, environmentId)
     void forget()
     void retiring.then(forget, forget)
