@@ -19,7 +19,7 @@ export function createMobileRelayPairingFixtures(now: number): PairingFixture[] 
   const relay = {
     v: 1 as const,
     directorUrl: 'https://relay.onorca.dev',
-    cellUrl: 'https://relay-c1.onorca.dev',
+    cellUrl: 'https://c1.relay.onorca.dev',
     assignmentEpoch: 7,
     relayHostId: 'AbCdEf0123_-xyZ9',
     inviteToken: INVITE_TOKEN,
@@ -70,7 +70,7 @@ export function createMobileRelayPairingFixtures(now: number): PairingFixture[] 
     },
     {
       name: 'non-HTTPS cell origin is invalid',
-      payload: { ...directOffer, relay: { ...relay, cellUrl: 'http://relay-c1.onorca.dev' } },
+      payload: { ...directOffer, relay: { ...relay, cellUrl: 'http://c1.relay.onorca.dev' } },
       expected: null
     },
     {

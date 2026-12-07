@@ -25,7 +25,15 @@ function relayLink(params: Record<string, string>): string {
 }
 
 const TICKET = 'single-use-pairing-ticket'
-const VALID = { relay: 'https://relay.test', host: HOST, invite: INVITE, pin: PIN, ticket: TICKET }
+const CELL = 'https://c1.relay.test'
+const VALID = {
+  relay: 'https://relay.test',
+  cell: CELL,
+  host: HOST,
+  invite: INVITE,
+  pin: PIN,
+  ticket: TICKET
+}
 
 function refusal(input: string) {
   const result = parseRelayAccessLink(input)
@@ -43,7 +51,7 @@ describe('relay access link', () => {
       relay: {
         v: 1,
         directorUrl: 'https://relay.test',
-        cellUrl: 'https://cell.test',
+        cellUrl: CELL,
         assignmentEpoch: 1,
         relayHostId: HOST,
         inviteToken: INVITE,
@@ -56,7 +64,12 @@ describe('relay access link', () => {
       ok: true,
       value: {
         kind: 'relay',
-        relay: { directorUrl: 'https://relay.test', relayHostId: HOST, inviteToken: INVITE },
+        relay: {
+          directorUrl: 'https://relay.test',
+          cellUrl: CELL,
+          relayHostId: HOST,
+          inviteToken: INVITE
+        },
         publicKeyB64: PIN,
         ticket: 'token'
       }
@@ -78,6 +91,24 @@ describe('relay access link', () => {
         'directorUrl'
       ])
     }
+  })
+
+  it('refuses a link without a cell, or with a cell off the relay domain (R16-11)', () => {
+    const { cell: _cell, ...cellless } = VALID
+    expect(refusal(relayLink(cellless))?.path).toEqual(['relay', 'cellUrl'])
+    for (const cell of [
+      'https://attacker.test',
+      'https://relay.test.attacker.test',
+      'https://evilrelay.test',
+      'http://c1.relay.test',
+      'https://c1.relay.test/'
+    ]) {
+      expect(refusal(relayLink({ ...VALID, cell }))?.path).toEqual(['relay', 'cellUrl'])
+    }
+    expect(parseRelayAccessLink(relayLink({ ...VALID, cell: 'https://relay.test' })).ok).toBe(true)
+    expect(parseRelayAccessLink(relayLink({ ...VALID, cell: 'https://a.b.relay.test' })).ok).toBe(
+      true
+    )
   })
 
   it('refuses a link whose scope is mobile', () => {

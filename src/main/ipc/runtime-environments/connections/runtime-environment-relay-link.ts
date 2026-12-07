@@ -3,7 +3,6 @@ import {
   clearRemoteRuntimeOneLink,
   setRemoteRuntimeOneLink
 } from '../../../../shared/remote-runtime/control/remote-runtime-one-link'
-import type { RemoteRuntimeSharedControlConnection } from '../../../../shared/remote-runtime/control/remote-runtime-shared-control-connection'
 import type { RemoteRuntimeSharedControlConnectionOptions } from '../../../../shared/remote-runtime/control/remote-runtime-shared-control-types'
 import { getSecretStore, hasSecretStore } from '../../../../shared/secure-storage/secret-store'
 import { assertRelayCredentialStorable } from '../../../runtime/rpc/server/pairing/second-factor/linux-keyring'
@@ -18,7 +17,12 @@ import {
 } from '../../../../shared/remote-runtime/control/remote-runtime-relay-authenticated-channel'
 import { RelayRuntimeDialMemory } from '../../../../shared/remote-runtime/control/remote-runtime-relay-dial-memory'
 import type { PairedRuntimeConnection } from '../../../../shared/remote-runtime/pairing/paired-runtime-connection'
-import { isRuntimeRelayEndpoint } from '../../../../shared/remote-runtime/pairing/runtime-relay-endpoint'
+import {
+  isRuntimeRelayEndpoint,
+  parseRuntimeRelayEndpoint
+} from '../../../../shared/remote-runtime/pairing/runtime-relay-endpoint'
+import { RemoteRuntimeSharedControlConnection } from '../../../../shared/remote-runtime/control/remote-runtime-shared-control-connection'
+import type { RelayPairingLink } from '../pairing/runtime-environment-relay-pairing'
 import { RemoteRuntimeClientError } from '../../../../shared/remote-runtime/remote-runtime-client-error'
 import type { SharedHostLinkEntry } from '../../../../shared/remote-runtime/relay/client/shared-host-relay-link'
 import { NODE_RELAY_CLIENT_PLATFORM } from '../../../../shared/remote-runtime/relay/client/node/node-relay-client-platform'
@@ -30,6 +34,8 @@ const entries = new Map<string, SharedHostLinkEntry>()
 const dialMemories = new Map<string, RelayRuntimeDialMemory>()
 // The same, for each Relay host's relayed-WSL-host socket (relayed-wsl-host-connection.ts).
 const relayedDialMemories = new Map<string, RelayRuntimeDialMemory>()
+// A pairing attempt waiting for its host's pushed resume credential (openRelayPairingLink).
+const resumeKept = new Map<string, () => void>()
 // Relay channels open now, each with its one-link decision and a cut that ends it as a drop.
 const liveRelayChannels = new Set<{ allowed: () => boolean; cut: () => void }>()
 
@@ -68,6 +74,9 @@ export function relayControlChannelOpener(
               })
             }
             entries.set(key, entry)
+            if (entry.resume) {
+              resumeKept.get(key)?.()
+            }
           }
         })
   return (clientCapabilities) => {
@@ -215,4 +224,67 @@ export function relayedHostLinkOptions(
     relayedDialMemories.set(environmentId, memory)
   }
   return { binaryChannels: true, ...(openChannel ? { openChannel } : {}) }
+}
+
+// How long a verified pairing waits for its host's pushed resume credential before handing over.
+const RESUME_HANDOVER_WAIT_MS = 5_000
+
+/**
+ * A relay access link's pairing attempt: a control connection on the link's invite, under the
+ * ticket. After the exchange it hands the Relay credential the host pushed to the new token.
+ */
+export function openRelayPairingLink(
+  connection: PairedRuntimeConnection,
+  platform = NODE_RELAY_CLIENT_PLATFORM
+): RelayPairingLink {
+  const key = pairedRuntimeConnectionIdentity(connection)
+  const reach = parseRuntimeRelayEndpoint(connection.endpoint)
+  if (reach) {
+    // The link names no device id; a runtime dial never reads it.
+    entries.set(key, {
+      offer: { relay: reach, hostPublicKeyB64: connection.hostPublicKeyB64, deviceId: '' }
+    })
+  }
+  const openChannel = relayControlChannelOpener(
+    connection,
+    () => remoteRuntimeOneLinkAllowed('relay-pairing', connection),
+    new RelayRuntimeDialMemory(),
+    platform
+  )
+  const control = new RemoteRuntimeSharedControlConnection(connection, {
+    binaryChannels: true,
+    appHeartbeat: {},
+    ...(openChannel ? { openChannel } : {})
+  })
+  const close = (): void => {
+    control.close()
+    entries.delete(key)
+  }
+  return {
+    link: control,
+    handOver: async (exchanged) => {
+      await waitForPushedResume(key)
+      const entry = entries.get(key)
+      close()
+      if (entry) {
+        entries.set(pairedRuntimeConnectionIdentity(exchanged), entry)
+      }
+    },
+    close
+  }
+}
+
+async function waitForPushedResume(key: string): Promise<void> {
+  if (entries.get(key)?.resume) {
+    return
+  }
+  await new Promise<void>((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer)
+      resumeKept.delete(key)
+      resolve()
+    }
+    const timer = setTimeout(done, RESUME_HANDOVER_WAIT_MS)
+    resumeKept.set(key, done)
+  })
 }

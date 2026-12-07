@@ -6,6 +6,7 @@ import {
 } from '../../runtime/hosts/management/managed-server-actions-registry'
 import { registerLazyIpcHandleGroup } from '../lazy-ipc-handle-group'
 import { clearPublishedManagedServer } from '../ssh/ssh-renderer-broadcast'
+import { RELAY_PAIRING_CHANNELS } from '../../../shared/remote-runtime/pairing/relay-pairing-contract'
 
 export type LazyRuntimeEnvironmentHandlersOptions = {
   store: Store
@@ -85,6 +86,12 @@ export function registerLazyRuntimeEnvironmentHandlers(
     const { registerRuntimeEnvironmentRepairHandler } =
       await import('./pairing/runtime-environment-repair-handler')
     registerRuntimeEnvironmentRepairHandler({ getUserDataPath, invalidateTransport }, ipc)
+  })
+
+  registerLazyIpcHandleGroup(Object.values(RELAY_PAIRING_CHANNELS), async (ipc) => {
+    const { registerRuntimeEnvironmentRelayPairingHandlers } =
+      await import('./pairing/runtime-environment-relay-pairing-handler')
+    registerRuntimeEnvironmentRelayPairingHandlers({ getUserDataPath, invalidateTransport }, ipc)
   })
 
   registerLazyIpcHandleGroup(

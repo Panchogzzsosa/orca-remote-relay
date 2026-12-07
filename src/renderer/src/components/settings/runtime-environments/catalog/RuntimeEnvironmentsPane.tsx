@@ -103,6 +103,10 @@ export function RuntimeEnvironmentsPane({
     setPairingCode,
     addServerFailure,
     setAddServerFailure,
+    secondFactor,
+    relayLinksAccepted,
+    submitSecondFactorCode,
+    cancelSecondFactor,
     closeAddServerForm,
     addEnvironment,
     removeEnvironment
@@ -267,6 +271,10 @@ export function RuntimeEnvironmentsPane({
         onClose={closeAddServerForm}
         onCloseAutoFocus={restoreAddFocus}
         onSubmit={(allowLoopback) => void addEnvironment(allowLoopback)}
+        acceptRelayLinks={relayLinksAccepted}
+        secondFactor={secondFactor}
+        onSubmitSecondFactor={(code) => void submitSecondFactorCode(code)}
+        onCancelSecondFactor={cancelSecondFactor}
       />
 
       {managedCatalog.api ? (

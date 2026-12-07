@@ -4,8 +4,10 @@ import { RemoteRuntimeClientError } from '../remote-runtime-client-error'
 import {
   PAIRING_OFFER_VERSION,
   PAIRING_RELAY_OFFER_FIELDS,
+  type PairingOffer,
   type PairingRelay
 } from './mobile-relay-pairing-offer'
+import type { ParsedRelayAccessLink } from './remote-pairing-address'
 import { encodePairingOffer, parsePairingCode } from './pairing'
 import { lazyZodSchema } from '../../schema/lazy-zod-schema'
 
@@ -115,4 +117,26 @@ export function withTestRelayReach(pairingCode: string): string {
     v: PAIRING_OFFER_VERSION,
     endpoint: runtimeRelayEndpoint(relay)
   })
+}
+
+// A relay access link names no invite expiry: the client never refuses its invite on time, and
+// the cell refuses it once spent or expired (R16-11).
+const CELL_ENFORCED_INVITE_EXPIRY = Number.MAX_SAFE_INTEGER
+
+/** A relay access link as the offer it pairs with: its cell is the endpoint, its ticket the token. */
+export function relayAccessLinkOffer(link: ParsedRelayAccessLink): PairingOffer {
+  const reach: RuntimeRelayReach = {
+    cellUrl: link.relay.cellUrl,
+    relayHostId: link.relay.relayHostId,
+    inviteToken: link.relay.inviteToken,
+    inviteExpiresAt: CELL_ENFORCED_INVITE_EXPIRY,
+    directorUrl: link.relay.directorUrl
+  }
+  return {
+    v: PAIRING_OFFER_VERSION,
+    endpoint: `${RELAY_ENDPOINT_PREFIX}${btoa(JSON.stringify(reach))}`,
+    deviceToken: link.ticket,
+    publicKeyB64: link.publicKeyB64,
+    scope: 'runtime'
+  }
 }

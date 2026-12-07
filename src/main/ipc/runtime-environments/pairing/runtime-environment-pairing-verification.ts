@@ -7,8 +7,15 @@ import {
 import { RuntimeEnvironmentStoreError } from '../../../../shared/remote-runtime/host-store/runtime-environment-store-records'
 import {
   parseHostAccessLink,
+  parseRelayAccessLink,
   type ParsedHostAccessLink
 } from '../../../../shared/remote-runtime/pairing/remote-pairing-address'
+import {
+  relayAccessLinkOffer,
+  runtimeRelayPairingTestSwitchOn
+} from '../../../../shared/remote-runtime/pairing/runtime-relay-endpoint'
+import type { RelayPairingResult } from '../../../../shared/remote-runtime/pairing/relay-pairing-contract'
+import type { RelayPairingAttempts } from './runtime-environment-relay-pairing'
 import {
   verifyRemotePairingRuntimeStatus,
   type RemotePairingFailure,
@@ -107,14 +114,31 @@ export async function verifyAndAddRuntimeEnvironmentFromPairingCode(
     offer: link.pairing,
     hostCapabilities: runtimeStatus.capabilities
   })
+  return await saveVerifiedPairing(userDataPath, {
+    ...args,
+    pairingCode,
+    runtimeStatus,
+    ...(usesSshTunnel ? { connectionDependency: 'ssh-tunnel' as const } : {})
+  })
+}
+
+/** Saves a verified pairing: the direct link's, or a relay link's after its code (R16-5d). */
+export async function saveVerifiedPairing(
+  userDataPath: string,
+  args: {
+    name: string
+    pairingCode: string
+    runtimeStatus: RuntimeStatus
+    connectionDependency?: 'ssh-tunnel'
+  }
+): Promise<VerifyAndAddRuntimeEnvironmentResult> {
+  const { runtimeStatus, ...pairing } = args
   let outcome: Awaited<ReturnType<typeof addOrUpdateEnvironmentFromPairingCode>>
   try {
     outcome = await addOrUpdateEnvironmentFromPairingCode(userDataPath, {
-      ...args,
-      pairingCode,
+      ...pairing,
       // Only a verified key match permits updating an existing server identity.
-      runtimeId: runtimeStatus.runtimeId,
-      ...(usesSshTunnel ? { connectionDependency: 'ssh-tunnel' as const } : {})
+      runtimeId: runtimeStatus.runtimeId
     })
   } catch (error) {
     return pairingSaveFailure(error, 'hostSaveFailed')
@@ -125,6 +149,18 @@ export async function verifyAndAddRuntimeEnvironmentFromPairingCode(
     runtimeStatus,
     ...(outcome.updatedExisting ? { updatedExisting: true as const } : {})
   }
+}
+
+/** A relay access link (dev builds, Relay test switch): its pairing waits for the code (R16-2). */
+export async function startRelayPairingFromAccessLink(
+  attempts: RelayPairingAttempts,
+  args: { name: string; pairingCode: string }
+): Promise<RelayPairingResult> {
+  const parsed = runtimeRelayPairingTestSwitchOn() ? parseRelayAccessLink(args.pairingCode) : null
+  if (!parsed?.ok) {
+    return invalidAccessLinkResult()
+  }
+  return await attempts.start({ name: args.name, offer: relayAccessLinkOffer(parsed.value) })
 }
 
 /** Replace pairing only after verifying the saved host key; invalid or foreign links leave it untouched. */

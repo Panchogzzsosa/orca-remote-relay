@@ -1,6 +1,9 @@
 import { Loader2, Plus } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { parseHostAccessLink } from '../../../../shared/remote-runtime/pairing/remote-pairing-address'
+import {
+  parseHostAccessLink,
+  parseRelayAccessLink
+} from '../../../../shared/remote-runtime/pairing/remote-pairing-address'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { Checkbox } from '../ui/checkbox'
@@ -33,6 +36,8 @@ type RuntimeHostAccessFormProps = {
   onAccessLinkChange: (value: string) => void
   onCancel: () => void
   onSubmit: (allowLoopback: boolean) => void
+  /** Dev builds under the Relay test switch also take a relay access link (R16-3). */
+  acceptRelayLinks?: boolean
 }
 
 export function RuntimeHostAccessForm({
@@ -44,16 +49,25 @@ export function RuntimeHostAccessForm({
   onNameChange,
   onAccessLinkChange,
   onCancel,
-  onSubmit
+  onSubmit,
+  acceptRelayLinks = false
 }: RuntimeHostAccessFormProps): React.JSX.Element {
   const t = useTranslate()
   const [allowLoopback, setAllowLoopback] = useState(false)
   const parsed = useMemo(() => parseHostAccessLink(accessLink), [accessLink])
+  // Shows the relay's host only; the invite and ticket stay hidden.
+  const relayHost = useMemo(() => {
+    if (!acceptRelayLinks || parsed.ok) {
+      return null
+    }
+    const relay = parseRelayAccessLink(accessLink)
+    return relay.ok ? new URL(relay.value.relay.directorUrl).host : null
+  }, [acceptRelayLinks, accessLink, parsed.ok])
   const tunnelOverrideEnabled =
     allowLoopback && parsed.ok && parsed.value.endpointKind === 'loopback'
   const loopbackBlocked =
     parsed.ok && parsed.value.endpointKind === 'loopback' && !tunnelOverrideEnabled
-  const inputError = accessLink.trim() !== '' && !parsed.ok
+  const inputError = accessLink.trim() !== '' && !parsed.ok && relayHost === null
   const describedBy = failure
     ? 'runtime-server-verification-error'
     : inputError
@@ -61,7 +75,7 @@ export function RuntimeHostAccessForm({
       : loopbackBlocked
         ? 'runtime-server-loopback-error'
         : 'runtime-server-access-link-help'
-  const canSubmit = parsed.ok && !loopbackBlocked && !busy
+  const canSubmit = (parsed.ok || relayHost !== null) && !loopbackBlocked && !busy
   const defaultName = defaultServerNameForAccessLink(accessLink, takenNames)
 
   return (
@@ -121,6 +135,28 @@ export function RuntimeHostAccessForm({
           <div className="font-mono text-sm" aria-live="polite">
             {parsed.value.displayEndpoint}
           </div>
+        </div>
+      ) : null}
+
+      {relayHost !== null ? (
+        <div className="space-y-1 rounded-md border border-border/60 bg-background/60 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
+            <span>
+              {t('auto.components.settings.RuntimeHostAccessForm.destination', 'Link destination')}
+            </span>
+            <Badge variant="outline">
+              {t('auto.components.settings.RuntimeHostAccessForm.relayDestination', 'Orca Relay')}
+            </Badge>
+          </div>
+          <div className="font-mono text-sm" aria-live="polite">
+            {relayHost}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t(
+              'auto.components.settings.RuntimeHostAccessForm.relayCodeHint',
+              'You will enter a code from your authenticator app next.'
+            )}
+          </p>
         </div>
       ) : null}
 

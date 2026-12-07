@@ -1,3 +1,7 @@
+import {
+  RELAY_PAIRING_CHANNELS,
+  type RelayPairingResult
+} from '../../../shared/remote-runtime/pairing/relay-pairing-contract'
 import type { RelayedWslHostMachine } from '../../../shared/remote-runtime/relay/relayed-wsl-host-view'
 import { ipcRenderer } from 'electron'
 import {
@@ -65,6 +69,15 @@ export const runtimeEnvironmentsApi = {
     allowLoopback?: boolean
   }): Promise<VerifyAndAddRuntimeEnvironmentResult> =>
     ipcRenderer.invoke('runtimeEnvironments:verifyAndAddFromPairingCode', args),
+  relayPairing: {
+    available: (): Promise<boolean> => ipcRenderer.invoke(RELAY_PAIRING_CHANNELS.available),
+    start: (args: { name: string; pairingCode: string }): Promise<RelayPairingResult> =>
+      ipcRenderer.invoke(RELAY_PAIRING_CHANNELS.start, args),
+    submitCode: (args: { attemptId: string; code: string }): Promise<RelayPairingResult> =>
+      ipcRenderer.invoke(RELAY_PAIRING_CHANNELS.submitCode, args),
+    cancel: (args: { attemptId: string }): Promise<void> =>
+      ipcRenderer.invoke(RELAY_PAIRING_CHANNELS.cancel, args)
+  },
   repairFromPairingCode: (args: {
     selector: string
     pairingCode: string

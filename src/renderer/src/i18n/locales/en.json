@@ -10946,7 +10946,8 @@
           "4ae8a4a381": "Remove server",
           "removeDefaultServerRowMenuDescription": "This server is the default host for new projects. Change the default from a server’s ⋯ menu before removing it. Existing host sessions are left alone.",
           "connectedNewProjectsRowMenuHint": "Connected to {{value0}}. To create new projects there by default, choose Open new projects here in its ⋯ menu.",
-          "removeDefaultServerRowMenuBlocked": "This server is the default host for new projects. Change the default from a server’s ⋯ menu before removing it."
+          "removeDefaultServerRowMenuBlocked": "This server is the default host for new projects. Change the default from a server’s ⋯ menu before removing it.",
+          "relayPairingFailed": "Could not finish pairing over Relay. Paste the access link again."
         },
         "RuntimePairingGeneratedUrlRows": {
           "0495f68959": "Copy {{value0}}"
@@ -14426,7 +14427,9 @@
           "addServer": "Add server",
           "nameLabel": "Name",
           "optional": "(optional)",
-          "headlessHelpPrefix": "Running Orca without a window? On that computer, run"
+          "headlessHelpPrefix": "Running Orca without a window? On that computer, run",
+          "relayDestination": "Orca Relay",
+          "relayCodeHint": "You will enter a code from your authenticator app next."
         },
         "CloudVmSetupGuide": {
           "cardTitle": "Cloud VMs",
@@ -15214,7 +15217,9 @@
           "add": "Add",
           "noServers": "No servers",
           "makeLocalDefault": "Open new projects on this computer",
-          "updateArrow": "→ {{version}}"
+          "updateArrow": "→ {{version}}",
+          "secondFactorTitle": "Enter your code",
+          "secondFactorDescription": "The other computer asks for a code before this one can connect over Relay."
         },
         "sshBulkRemove": {
           "removedCount": "{{count}} removed",

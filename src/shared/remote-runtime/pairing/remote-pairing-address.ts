@@ -162,10 +162,11 @@ export function parseHostAccessLink(input: string): ParseHostAccessLinkResult {
   }
 }
 
-/** A runtime host reached through Orca's relay: its relay origin, relay host id, invite and pinned key. */
+/** A runtime host reached through Orca's relay: its relay origin and cell, relay host id, invite
+ *  and pinned key. */
 export type ParsedRelayAccessLink = {
   kind: 'relay'
-  relay: { directorUrl: string; relayHostId: string; inviteToken: string }
+  relay: { directorUrl: string; cellUrl: string; relayHostId: string; inviteToken: string }
   publicKeyB64: string
   /** The offer's single-use deviceToken, exchanged only after second-factor verification. */
   ticket: string
@@ -178,6 +179,7 @@ export type ParseRelayAccessLinkResult =
 // Link parameter -> the offer field it carries, so refusals name the same paths as offer refusals.
 const RELAY_LINK_PARAM_PATHS: Record<string, PropertyKey[]> = {
   relay: ['relay', 'directorUrl'],
+  cell: ['relay', 'cellUrl'],
   host: ['relay', 'relayHostId'],
   invite: ['relay', 'inviteToken'],
   pin: ['publicKeyB64'],
@@ -195,13 +197,27 @@ const RelayAccessLinkSchema = lazyZodSchema(() =>
       .string()
       .refine(isCanonicalBase64Key, 'Relay access links require a canonical 32-byte public key'),
     ticket: z.string().min(1).max(PAIRING_DEVICE_TOKEN_MAX_CHARACTERS),
-    relay: z.object({
-      directorUrl: PAIRING_RELAY_OFFER_FIELDS.directorUrl,
-      relayHostId: PAIRING_RELAY_OFFER_FIELDS.relayHostId,
-      inviteToken: PAIRING_RELAY_OFFER_FIELDS.inviteToken
-    })
+    relay: z
+      .object({
+        directorUrl: PAIRING_RELAY_OFFER_FIELDS.directorUrl,
+        cellUrl: PAIRING_RELAY_OFFER_FIELDS.cellUrl,
+        relayHostId: PAIRING_RELAY_OFFER_FIELDS.relayHostId,
+        inviteToken: PAIRING_RELAY_OFFER_FIELDS.inviteToken
+      })
+      .refine(
+        (relay) => isCellOfRelay(relay.cellUrl, relay.directorUrl),
+        // Why: the cell is dialed with the invite; a link may not send it to another domain.
+        { path: ['cellUrl'], message: "The relay cell must be on the relay's own domain" }
+      )
   })
 )
+
+/** Both are canonical https origins: the cell's host is the relay's host or a subdomain of it. */
+function isCellOfRelay(cellUrl: string, directorUrl: string): boolean {
+  const cell = new URL(cellUrl).hostname.toLowerCase()
+  const relay = new URL(directorUrl).hostname.toLowerCase()
+  return cell === relay || cell.endsWith(`.${relay}`)
+}
 
 function relayLinkRefusal(path: PropertyKey[], message: string): ParseRelayAccessLinkResult {
   return { ok: false, path, message }
@@ -233,7 +249,7 @@ export function parseRelayAccessLink(input: string): ParseRelayAccessLinkResult 
     if (!path) {
       return relayLinkRefusal(
         [name],
-        'Relay access links take only relay, host, invite, pin and ticket.'
+        'Relay access links take only relay, cell, host, invite, pin, ticket and scope.'
       )
     }
     if (name in fields) {
@@ -245,7 +261,12 @@ export function parseRelayAccessLink(input: string): ParseRelayAccessLinkResult 
     scope: fields.scope,
     publicKeyB64: fields.pin,
     ticket: fields.ticket,
-    relay: { directorUrl: fields.relay, relayHostId: fields.host, inviteToken: fields.invite }
+    relay: {
+      directorUrl: fields.relay,
+      cellUrl: fields.cell,
+      relayHostId: fields.host,
+      inviteToken: fields.invite
+    }
   })
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!
@@ -269,6 +290,8 @@ export function relayAccessLinkFromOffer(offer: PairingOffer): string {
   }
   const params = new URLSearchParams({
     relay: offer.relay.directorUrl,
+    // The host's current cell, which every relay offer names; a move to another cell stales the link.
+    cell: offer.relay.cellUrl,
     host: offer.relay.relayHostId,
     invite: offer.relay.inviteToken,
     pin: offer.publicKeyB64,

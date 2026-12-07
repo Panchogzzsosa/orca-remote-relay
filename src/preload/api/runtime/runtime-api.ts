@@ -1,3 +1,4 @@
+import type { RelayPairingResult } from '../../../shared/remote-runtime/pairing/relay-pairing-contract'
 import type { RelayedWslHostMachine } from '../../../shared/remote-runtime/relay/relayed-wsl-host-view'
 import type {
   RendererStatusPublication,
@@ -121,6 +122,13 @@ export type RuntimeApi = {
       pairingCode: string
       allowLoopback?: boolean
     }) => Promise<VerifyAndAddRuntimeEnvironmentResult>
+    /** Pairing from a relay access link (dev builds, Relay test switch); absent in the web client. */
+    relayPairing?: {
+      available: () => Promise<boolean>
+      start: (args: { name: string; pairingCode: string }) => Promise<RelayPairingResult>
+      submitCode: (args: { attemptId: string; code: string }) => Promise<RelayPairingResult>
+      cancel: (args: { attemptId: string }) => Promise<void>
+    }
     /** Replaces a revoked pairing in place; refuses a link for a different server. */
     repairFromPairingCode: (args: {
       selector: string
