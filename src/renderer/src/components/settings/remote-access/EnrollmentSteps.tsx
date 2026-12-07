@@ -116,9 +116,8 @@ export function BackupCodesStep({
   return (
     <div className="space-y-4">
       <ul className="grid grid-cols-2 gap-x-4 gap-y-1 rounded-md border border-border bg-muted/40 p-3">
-        {backupCodes.map((backupCode, index) => (
-          // Index key: the codes are shown once and never reorder.
-          <li key={index} className="font-mono text-sm select-text">
+        {backupCodes.map((backupCode) => (
+          <li key={backupCode} className="font-mono text-sm select-text">
             {backupCode}
           </li>
         ))}
