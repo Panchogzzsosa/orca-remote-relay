@@ -10,6 +10,7 @@ import { PAIRING_METHODS } from '../../methods/pairing/pairing'
 import { OrcaRuntimeService } from '../../../orca-runtime'
 import { OrcaRuntimeRpcServer } from '../runtime-rpc'
 import { requestRelayAccessLink } from './relay-access-link-request'
+import { widensListenerAtStart } from './device-network-reach'
 
 // Task 17 step 3: remote access opens no inbound port. Copying the access link, and a desktop that
 // paired from it, leave the runtime listener on loopback, now and after a restart.
@@ -86,4 +87,20 @@ it('keeps the listener on loopback when the access link is copied, and after the
   } finally {
     await restarted.stop().catch(() => {})
   }
+})
+
+it('still widens at start for a relay-bound desktop that has connected over the LAN (R17-1)', () => {
+  expect(
+    widensListenerAtStart({
+      lastSeenAt: 1_800_000_000_000,
+      pairingReach: 'network',
+      scope: 'runtime',
+      relayBinding: {
+        relayHostId: 'H'.repeat(16),
+        relayDeviceId: 'device-1',
+        ownerIdentityKey: 'o'
+      },
+      lastSourceClass: 'private'
+    })
+  ).toBe(true)
 })
