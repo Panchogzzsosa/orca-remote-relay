@@ -13,8 +13,11 @@ import { requestRelayAccessLink } from './relay-access-link-request'
 
 // Task 17 step 3: remote access opens no inbound port. Copying the access link, and a desktop that
 // paired from it, leave the runtime listener on loopback, now and after a restart.
+// An offer's invite must expire within 10 minutes of now: pin now, and only the clock.
+const NOW = 1_800_000_000_000
 let userDataPath = ''
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllEnvs()
   rmSync(userDataPath, { recursive: true, force: true })
 })
@@ -38,8 +41,7 @@ function relayHost(): OrcaRuntimeRpcServer {
           assignmentEpoch: 1,
           relayHostId: 'H'.repeat(16),
           inviteToken: 'I'.repeat(43),
-          // A fixed instant far ahead: the invite is never expired, with no wall clock read.
-          inviteExpiresAt: 4_102_444_800_000,
+          inviteExpiresAt: NOW + 5 * 60_000,
           e2eeFraming: 2
         },
         binding: { relayHostId: 'H'.repeat(16), relayDeviceId, ownerIdentityKey: 'owner' }
@@ -53,6 +55,7 @@ function relayHost(): OrcaRuntimeRpcServer {
 
 it('keeps the listener on loopback when the access link is copied, and after the desktop it paired restarts the host', async () => {
   vi.stubEnv('ORCA_TEST_RUNTIME_RELAY_PAIRING', '1')
+  vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
   userDataPath = mkdtempSync(join(tmpdir(), 'orca-relay-link-exposure-'))
   const first = relayHost()
   await first.start()
