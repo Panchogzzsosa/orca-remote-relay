@@ -41,6 +41,23 @@ const RELAY_PAIRED_DESKTOP_READ_METHODS = [
   'layout.subscribe'
 ] as const
 
+// Terminal tab upkeep the desktop UI sends while working in a host's terminals; no file opens.
+const RELAY_PAIRED_DESKTOP_TAB_METHODS = [
+  'session.tabs.activate',
+  'session.tabs.createTerminal',
+  'session.tabs.close',
+  'session.tabs.closeLifecycle',
+  'session.tabs.move',
+  'session.tabs.movePaneToNewTab',
+  'session.tabs.setTabProps',
+  'session.tabs.updatePaneLayout',
+  'session.tabs.terminalShellChoices',
+  'session.tabs.unsubscribe',
+  'session.tabs.unsubscribeAll',
+  'layout.reportView',
+  'layout.unsubscribe'
+] as const
+
 // Why: `person` reads another person's list on this host, which a relay device never does.
 const PERSON_VIEW_METHODS: ReadonlySet<string> = new Set([
   'session.tabs.list',
@@ -52,7 +69,8 @@ export const RELAY_PAIRED_ALLOWED_METHODS: ReadonlySet<string> = new Set([
   'status.get',
   // Why: the link's ticket is exchanged once the code passed; exact name, never a pairing. prefix.
   EXCHANGE_PAIRING_TICKET_METHOD,
-  ...RELAY_PAIRED_DESKTOP_READ_METHODS
+  ...RELAY_PAIRED_DESKTOP_READ_METHODS,
+  ...RELAY_PAIRED_DESKTOP_TAB_METHODS
 ])
 
 export function isRelayPairedMethodAllowed(method: string): boolean {
