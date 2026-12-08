@@ -127,7 +127,8 @@ export function useRuntimeServerRowState(
     descriptorStatus,
     hostDescriptorText: hostDisplay.descriptorLine,
     title: hostDisplay.title,
-    secondFactor: isReachable ? null : secondFactorOf(effectiveDetails?.errorCode)
+    // Why: a direct link stays connected (status is pre-verification) while the gate refuses the rest.
+    secondFactor: secondFactorOf(effectiveDetails?.errorCode)
   }
 }
 

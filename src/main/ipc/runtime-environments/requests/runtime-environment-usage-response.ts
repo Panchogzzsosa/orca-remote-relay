@@ -12,14 +12,22 @@ export function markEnvironmentUsedFromResponse(
 ): void {
   if (endpoint !== undefined && isRuntimeRelayEndpoint(endpoint)) {
     noteSecondFactorResponse(environmentId, response)
-  } else if (!response.ok && response.error.code === 'second-factor-required') {
-    // Why: the gate binds the device, not the socket, so a relay-bound device's direct link is refused too.
-    noteSecondFactorResponse(environmentId, response)
   }
   if (response.ok === true) {
     recordRuntimeEnvironmentUsage(userDataPath, environmentId, {
       runtimeId: response._meta.runtimeId
     })
+  }
+}
+
+/** Any route's refusal for a missing code holds the server for the prompt. Why: the gate binds the
+ *  device, not the socket, so a relay-bound device's direct link is refused too. */
+export function noteGateRefusal(
+  environmentId: string,
+  response: Rpc.RuntimeRpcResponse<unknown>
+): void {
+  if (!response.ok && response.error.code === 'second-factor-required') {
+    noteSecondFactorResponse(environmentId, response)
   }
 }
 

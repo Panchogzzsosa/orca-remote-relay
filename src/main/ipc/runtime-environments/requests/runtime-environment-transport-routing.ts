@@ -1,5 +1,6 @@
 import {
   markEnvironmentUsedFromResponse,
+  noteGateRefusal,
   shouldUseCachedRequestConnection
 } from './runtime-environment-usage-response'
 import { getRuntimeEnvironmentStatus } from '../status/runtime-environment-status-probe'
@@ -105,7 +106,7 @@ export async function callPairedRuntimeEnvironment(
   // Connect failures reject; retain the dispatched endpoint for hints because queued re-pairing can change it.
   let endpoint = getPreferredPairedRuntimeConnection(environment).endpoint
   try {
-    return await enqueueRuntimeCall(
+    const response = await enqueueRuntimeCall(
       environment.id,
       method,
       () =>
@@ -243,6 +244,8 @@ export async function callPairedRuntimeEnvironment(
       options?.signal,
       params
     )
+    noteGateRefusal(environment.id, response)
+    return response
   } catch (error) {
     if (error instanceof Error && error.name !== 'AbortError') {
       error.message = withRuntimeUnreachableHint(environment, error.message, endpoint)
