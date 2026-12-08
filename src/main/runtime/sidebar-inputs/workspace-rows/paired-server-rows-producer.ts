@@ -86,8 +86,23 @@ export class PairedServerRowsProducer implements ServerWorktreeRows {
     })
     const stopCatalog = hosts.onCatalogChanged?.(changed)
     const fallback = setInterval(() => {
+      // DIAG-TEMP: remove before commit
+      console.log(
+        '[paired-server-diag] tick demand=',
+        this.options.hasDemand(),
+        'servers=',
+        this.servers.size
+      )
       if (this.options.hasDemand()) {
         for (const entry of this.servers.values()) {
+          console.log(
+            '[paired-server-diag] entry',
+            entry.environmentId,
+            'inContact=',
+            entry.inContact,
+            'confirmed=',
+            entry.confirmed
+          )
           if (entry.inContact) {
             void this.refresh(entry.environmentId)
           }
@@ -314,6 +329,17 @@ export class PairedServerRowsProducer implements ServerWorktreeRows {
     } else if (readCatalog) {
       entry.catalogStale = true
     }
+    // DIAG-TEMP: remove before commit
+    console.log(
+      '[paired-server-diag] fetched',
+      entry.environmentId,
+      'rows=',
+      fetched ? 'yes' : 'no',
+      'catalog=',
+      catalog ? 'yes' : 'no',
+      'readCatalog=',
+      readCatalog
+    )
     if (!fetched) {
       this.unconfirm(entry)
       return
