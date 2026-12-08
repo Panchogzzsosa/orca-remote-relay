@@ -58,6 +58,15 @@ const RELAY_PAIRED_DESKTOP_TAB_METHODS = [
   'layout.unsubscribe'
 ] as const
 
+// Port forwards to this host's own loopback (the dial refuses anything else) and the port scans
+// the Ports panel lists them from, so the desktop's browser opens the host's dev servers.
+const RELAY_PAIRED_DESKTOP_PORT_METHODS = [
+  'network.portForward',
+  'workspacePorts.scan',
+  'workspacePorts.scanHost',
+  'workspacePorts.probePage'
+] as const
+
 // Why: `person` reads another person's list on this host, which a relay device never does.
 const PERSON_VIEW_METHODS: ReadonlySet<string> = new Set([
   'session.tabs.list',
@@ -70,7 +79,8 @@ export const RELAY_PAIRED_ALLOWED_METHODS: ReadonlySet<string> = new Set([
   // Why: the link's ticket is exchanged once the code passed; exact name, never a pairing. prefix.
   EXCHANGE_PAIRING_TICKET_METHOD,
   ...RELAY_PAIRED_DESKTOP_READ_METHODS,
-  ...RELAY_PAIRED_DESKTOP_TAB_METHODS
+  ...RELAY_PAIRED_DESKTOP_TAB_METHODS,
+  ...RELAY_PAIRED_DESKTOP_PORT_METHODS
 ])
 
 export function isRelayPairedMethodAllowed(method: string): boolean {
