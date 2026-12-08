@@ -9,7 +9,10 @@ import {
   holdForSecondFactor,
   releaseSecondFactorHold
 } from '../connections/runtime-environment-second-factor-hold'
+import { sendRemoteRuntimeRequestAbortable } from '../requests/runtime-environment-abortable-requests'
 import { callOnLink, refusedAsLocked, verifyVerdict } from './runtime-environment-relay-pairing'
+
+const DIRECT_VERIFY_TIMEOUT_MS = 15_000
 
 const FAILED: SavedRelaySecondFactorResult = {
   ok: false,
@@ -27,9 +30,10 @@ export async function verifySavedRelaySecondFactor(
 ): Promise<SavedRelaySecondFactorResult> {
   let environmentId: string
   let link: ReturnType<typeof openSavedRelayVerifyLink>
+  let connection: ReturnType<typeof getPreferredPairedRuntimeConnection>
   try {
     const environment = await resolveEnvironment(userDataPath, args.selector)
-    const connection = getPreferredPairedRuntimeConnection(environment)
+    connection = getPreferredPairedRuntimeConnection(environment)
     environmentId = environment.id
     link = isRuntimeRelayEndpoint(connection.endpoint)
       ? openSavedRelayVerifyLink(environment.id, connection)
@@ -37,13 +41,16 @@ export async function verifySavedRelaySecondFactor(
   } catch {
     return FAILED
   }
-  if (!link) {
-    return FAILED
-  }
   try {
-    const response = await callOnLink<unknown>(link, SECOND_FACTOR_VERIFY_METHOD, {
-      code: args.code
-    })
+    // Why: the gate verifies the device, so a direct link carries the code as well as a Relay dial.
+    const response = link
+      ? await callOnLink<unknown>(link, SECOND_FACTOR_VERIFY_METHOD, { code: args.code })
+      : await sendRemoteRuntimeRequestAbortable(
+          connection,
+          SECOND_FACTOR_VERIFY_METHOD,
+          { code: args.code },
+          DIRECT_VERIFY_TIMEOUT_MS
+        )
     const verdict = refusedAsLocked(response)
       ? 'locked'
       : response.ok
@@ -59,7 +66,9 @@ export async function verifySavedRelaySecondFactor(
       return { ok: false, state: 'locked' }
     }
     return verdict === 'invalid-code' ? { ok: false, state: 'required', invalidCode: true } : FAILED
+  } catch {
+    return FAILED
   } finally {
-    link.close()
+    link?.close()
   }
 }

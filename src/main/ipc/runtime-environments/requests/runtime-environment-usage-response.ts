@@ -12,6 +12,9 @@ export function markEnvironmentUsedFromResponse(
 ): void {
   if (endpoint !== undefined && isRuntimeRelayEndpoint(endpoint)) {
     noteSecondFactorResponse(environmentId, response)
+  } else if (!response.ok && response.error.code === 'second-factor-required') {
+    // Why: the gate binds the device, not the socket, so a relay-bound device's direct link is refused too.
+    noteSecondFactorResponse(environmentId, response)
   }
   if (response.ok === true) {
     recordRuntimeEnvironmentUsage(userDataPath, environmentId, {
