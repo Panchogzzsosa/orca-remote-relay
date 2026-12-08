@@ -38,8 +38,30 @@ export async function fetchServerWorktreeRows(
   const response = await call('worktree.ps', {
     limit: SERVER_WORKTREE_LIMIT,
     supportsWorktreeVisibilitySourceDefaults: true
-  }).catch(() => null)
+  }).catch((error: unknown) => {
+    console.log('[paired-server-diag] worktree.ps THREW', String(error).slice(0, 300))
+    return null
+  })
+  // DIAG-TEMP: remove before commit
+  console.log(
+    '[paired-server-diag] worktree.ps reply ok=',
+    response?.ok,
+    'error=',
+    JSON.stringify((response as { error?: unknown } | null)?.error ?? null).slice(0, 400),
+    'resultKeys=',
+    response?.ok ? Object.keys((response.result ?? {}) as object).join(',') : '-'
+  )
   const reply = response?.ok ? WorktreePsReplySchema.safeParse(response.result) : null
+  if (response?.ok && reply && !reply.success) {
+    console.log(
+      '[paired-server-diag] worktree.ps schema issue',
+      reply.error.issues
+        .slice(0, 2)
+        .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+        .join(' | ')
+        .slice(0, 400)
+    )
+  }
   return reply?.success
     ? { rows: stampServerWorktreeRows(environmentId, reply.data.worktrees), sentAt }
     : null
